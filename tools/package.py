@@ -85,19 +85,27 @@ def git(*args):
 since = sys.argv[sys.argv.index("--since") + 1] if "--since" in sys.argv else git("describe", "--tags", "--abbrev=0", "--match", "v*").strip()
 if since == f"v{version}":
     sys.exit(f"The patch base {since} is this version. Pass --since with the previous release tag.")
-changed_names = set(git("diff", "--name-only", since).splitlines()) | set(git("ls-files", "--others", "--exclude-standard").splitlines())
 packaged = {p.relative_to(ROOT).as_posix(): p for p in files}
-# Files git does not track (assets/ is ignored): any packaged file written after the base release.
-base_time = int(git("log", "-1", "--format=%ct", since).strip())
-changed_names |= {n for n, p in packaged.items() if p.stat().st_mtime > base_time}
-changed = sorted(n for n in changed_names if n in packaged)
-shipped = ("scripts/", "styles/", "lib/", "data/", "assets/", "docs/rest-recovery-clock.md", "docs/regional-maps.md", "module.json", "README.md", "CHANGELOG.md", "tools/migrate-poi-images.mjs")
-removed = {n for n in git("diff", "--name-only", "--diff-filter=D", since).splitlines() if n.startswith(shipped) and n not in packaged}
-# Files the previous release's zip shipped that this one no longer does (dropped from packaging).
 previous = ROOT / "dist" / f"{module_id} {since}.zip"
 if previous.exists():
+    # An existing release archive is the exact baseline, including builds with no local Git tag.
+    import zlib
+
     with zipfile.ZipFile(previous) as old:
-        removed |= {n.split("/", 1)[1] for n in old.namelist() if "/" in n and not n.endswith("/") and n.split("/", 1)[1] not in packaged}
+        prefix = f"{module_id}/"
+        baseline = {info.filename[len(prefix):]: info.CRC for info in old.infolist()
+                    if info.filename.startswith(prefix) and not info.is_dir()}
+    changed = sorted(name for name, path in packaged.items()
+                     if name not in baseline or zlib.crc32(path.read_bytes()) != baseline[name])
+    removed = baseline.keys() - packaged.keys()
+else:
+    changed_names = set(git("diff", "--name-only", since).splitlines()) | set(git("ls-files", "--others", "--exclude-standard").splitlines())
+    # Files git does not track (assets/ is ignored): any packaged file written after the base release.
+    base_time = int(git("log", "-1", "--format=%ct", since).strip())
+    changed_names |= {n for n, p in packaged.items() if p.stat().st_mtime > base_time}
+    changed = sorted(n for n in changed_names if n in packaged)
+    shipped = ("scripts/", "styles/", "lib/", "data/", "assets/", "docs/rest-recovery-clock.md", "docs/regional-maps.md", "module.json", "README.md", "CHANGELOG.md", "tools/migrate-poi-images.mjs")
+    removed = {n for n in git("diff", "--name-only", "--diff-filter=D", since).splitlines() if n.startswith(shipped) and n not in packaged}
 removed = sorted(removed)
 patch = ROOT / "dist" / "patch" / f"{module_id} v{version} patch.zip"
 patch.parent.mkdir(exist_ok=True)

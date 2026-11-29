@@ -1,5 +1,62 @@
 # KG Realms changelog
 
+## 0.99.15: tracker preview button
+
+- The player preview button fits its label on one line beside the Close button.
+
+## 0.99.14: journal-led skill challenge tracker
+
+- The tracker gives the GM four controls for marking and moving between stages. The shared banner shows running totals against their limits and briefly announces each completed stage.
+- Stages are created as needed. Earlier tallies can be revisited, and each new stage advances world time once.
+- The structured builder and its existing challenges remain available.
+
+## 0.99.13: skill challenge effect targets
+
+- Stage removal and affected checks use checkboxes. A modifier can target multiple checks.
+- Approach and ending damage can target a specific actor dropped from the sidebar or a compendium.
+
+## 0.99.12: Epic rolls in test drafts
+
+- Test drafts open the Epic presentation. Flash and ordinary rolls post labeled results to chat while challenge progress, time, and effects stay isolated.
+- Removed the player-facing spell request form.
+
+## 0.99.11: skill challenge drag and placement
+
+- Party chips can be dragged directly onto an approach to add and assign the character.
+- Manually positioned challenge panels stay where they are dragged.
+
+## 0.99.10: approach-based stage removal
+
+- Approach outcomes can remove later stages from the active challenge. The same options are available when creating a Something else approach during play.
+
+## 0.99.9: Epic approach rolls
+
+- Drag actors onto an approach and use its Roll button to launch Epic. Flash calculates the single result that counts toward the challenge.
+- Drop an actor on Something else to create a named approach. Other actors can join that card, and the Something else drop target stays available.
+- KG Styles conversation blocks use readable text in both the builder preview and the running challenge.
+- The runner docks below the stage banner. The GM controls can be resized independently.
+
+## 0.99.8: skill challenge branches and group rolls
+
+- Challenge prose supports rich journal editing with KG Styles when installed.
+- Approaches can grant advantage or disadvantage on next-stage checks or queue a damage card for the roller or the party.
+- Success, Partial Success and Failure can each route to a different stage or end the challenge.
+- Group rolls use a leader and helpers and record one mark. The leader breaks a tie.
+
+## 0.99.7: skill challenge banner
+
+- The active banner centers the stage number above the time-slowed message.
+
+## 0.99.6: timed skill challenge stages
+
+- Skill challenges show a pulsing banner with optional ticking while the group resolves actions. Completing a stage shows Success, Partial Success or Failure and advances world time by the stage's duration, six seconds by default.
+- Each stage has optional Critical Success and Critical Failure guidance. The GM sees the relevant text after a natural 20 or 1.
+
+## 0.99.5: saved map folder recovery
+
+- Realm maps stream while the browser checks saved map folders. If a folder is unavailable, the map keeps streaming and Manage map files shows the reconnect status.
+- Manage map files opens while terrain and folder checks are in progress. Saved downloads can be reused by reconnecting the same folder.
+
 ## 0.99.4: portable Region Behaviors
 
 - Companion exports keep KG The Other Region Behaviors optional. Import keeps them when their model is registered and omits them otherwise.

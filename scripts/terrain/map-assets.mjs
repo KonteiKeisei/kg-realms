@@ -7,11 +7,9 @@ import {terrainSource,routed} from '../world-tiles.mjs';
 const ID='kg-realms';
 export class MapAssets {
   constructor({onChange=()=>{},store=new MapAssetStore()}={}){
-    this.store=store;this.decoder=new KtxDecoder(store);this.onChange=onChange;this.prompted=new Set();this.rendererStatus={state:'idle'};
+    this.store=store;this.decoder=new KtxDecoder(store);this.onChange=onChange;this.rendererStatus={state:'idle'};
     store.on(s=>{
       if(s.state==='ready'&&this.lastReady!==s.revision){this.lastReady=s.revision;this.refresh();}
-      // A problem with saved files: said once, not a window (Ctrl+Shift+M opens it).
-      if(s.issue&&this.store.choice==='local'&&!this.window&&this.lastIssue!==s.issue){this.lastIssue=s.issue;globalThis.ui?.notifications?.warn(`KG Realms: ${s.issue} Press Ctrl+Shift+M to manage map files.`);}
     });
   }
   install(){
@@ -26,6 +24,7 @@ export class MapAssets {
   }
   async prepare(context){
     if(context)this.context=context;
+    const restoring = this.store.restore();
     if(!this.testWarning&&globalThis.game?.modules?.get('kg-realms-ktx2-test')?.active){this.testWarning=true;globalThis.ui?.notifications?.warn('KG Realms: disable the standalone KG Realms KTX2 Terrain Test module when using this renderer.',{permanent:true});}
     // One world's pack at a time: another world's scene loads its own (homebrew worlds, 0.74).
     const wanted=this.context?.world??defaultWorldId();
@@ -33,8 +32,6 @@ export class MapAssets {
     if(!this.loading){
       const epoch=this.loadEpoch=(this.loadEpoch??0)+1;
       this.loading=(async()=>{
-        await this.store.restore();
-        if(this.loadEpoch!==epoch)return;
         // Finish only the current transfers before changing the package. Saved files resume later.
         if(this.store.active){
           this.store.pause();
@@ -43,6 +40,7 @@ export class MapAssets {
         }
         if(this.loadEpoch!==epoch)return;
         this.packWorld=null;
+        this.offline=false;
         this.store.manifest=null;this.store.files=new Map();this.store.emit();
         try{
           const world=worldDef(wanted);
@@ -54,18 +52,20 @@ export class MapAssets {
           const manifest=await res.json();
           if(this.loadEpoch!==epoch)return;
           this.store.base=this.store.requests.base=base;
-          this.store.setManifest(manifest);this.packWorld=world.id;this.loadError=null;this.store.issue=null;
+          this.store.setManifest(manifest);this.packWorld=world.id;this.loadError=null;
         }catch(e){
+          await restoring;
           if(this.loadEpoch!==epoch)return;
           // An offline fallback must belong to the requested world, never the previously viewed one.
           const saved=this.store.worldPacks?.[wanted],installed=saved&&this.store.installedAll?.[saved.id];
-          if(installed){this.store.base=this.store.requests.base=saved.base;this.store.setManifest(installed);this.packWorld=wanted;}
+          if(installed){this.store.base=this.store.requests.base=saved.base;this.store.setManifest(installed);this.packWorld=wanted;this.offline=true;this.loadError=null;}
           else{this.loadError=e.message;this.store.issue=e.message;this.store.emit();console.warn('kg-realms | map assets',e);}
         }
         if(this.packWorld){
           const saved={id:this.store.manifest.id,base:this.store.base};
           if(JSON.stringify(this.store.worldPacks?.[wanted])!==JSON.stringify(saved)){
-            (this.store.worldPacks??={})[wanted]=saved;await this.store.remember();
+            (this.store.worldPacks??={})[wanted]=saved;
+            void restoring.then(() => { if (this.store.restoredPreferences) return this.store.remember(); });
           }
         }
       })();
@@ -83,9 +83,8 @@ export class MapAssets {
     if(!this.store.manifest)return null;
     const context=this.context;
     if(context&&(context.world!==this.packWorld||!context.sourceMap||!sameGeometry({sourceMap:context.sourceMap},this.store.manifest)))return null;
-    const installed=this.store.choice==='local'&&this.store.installed;
-    const catalog=installed&&sameGeometry(installed,this.store.manifest)?installed:this.store.manifest;
-    const source={base:this.store.base,network:!(this.store.choice==='local'&&this.store.installed)};
+    const catalog = this.store.manifest;
+    const source = {base: this.store.base, network: !this.offline, packId: catalog.id};
     return {makeLayer:()=>new TerrainLayer({catalog,budgetBytes:(Number(game.settings.get(ID,'realmTerrainBudget'))||128)*1048576,
       loadKtx:t=>this.decoder.acquire(t,source),releaseKtx:t=>this.decoder.release(t),onStatus:s=>{
         this.rendererStatus=s;
@@ -94,14 +93,6 @@ export class MapAssets {
       }})};
   }
   refresh(){return Promise.resolve(this.onChange(this.configuration())).catch(e=>{this.store.issue=e.message;this.store.emit();});}
-  afterDraw(){
-    const s=this.store.status(),key=this.store.manifest?.fingerprint;
-    if(!key||this.prompted.has(key))return;
-    // Streaming is the default; the window opens only with Ctrl+Shift+M (or the settings button).
-    // Saved files that need updating or reconnecting get a note, once.
-    const update=s.choice==='local'&&(!s.upToDate||s.state==='reconnect');
-    if(update){this.prompted.add(key);globalThis.ui?.notifications?.info(`KG Realms: your saved map files ${s.state==='reconnect'?'need their folder reconnected':'are out of date'}. Press Ctrl+Shift+M to manage them.`);}
-  }
   /** The name of the world whose map this is (for the map files window). */
   worldName(){const w=worldDef(this.loadingWorld??this.context?.world??defaultWorldId());return w?.mapName??w?.title??'this world';}
   show(){if(!this.Menu)return;this.window??=new this.Menu();this.window.render({force:true});}

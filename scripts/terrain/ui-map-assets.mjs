@@ -5,7 +5,7 @@ export function mapAssetsMenu(service){
   return class MapAssetsMenu extends ApplicationV2 {
     static DEFAULT_OPTIONS={id:'kgr-map-assets',classes:['kgr-ui','kgr-map-assets'],window:{title:'KG Realms: map files',icon:'fa-solid fa-download'},position:{width:540,height:'auto'}};
     constructor(...args){super(...args);this.stop=service.store.on(()=>this.refresh());}
-    async _renderHTML(){await service.prepare();return `<div class="kgr-assets-body">
+    _renderHTML(){void service.prepare().catch(error=>{service.store.issue=error.message;service.store.emit();});return `<div class="kgr-assets-body">
       <p>Save <span data-map-world>${foundry.utils.escapeHTML(service.worldName?.() ?? "this world")}</span>'s map artwork on this computer. Future visits read the saved files. Each world's map is saved or streamed on its own.</p>
       <div class="kgr-assets-message" data-message role="status"></div>
       <dl class="kgr-assets-totals"><dt>Map package</dt><dd data-total></dd><dt>Already saved</dt><dd data-saved></dd><dt>Download remaining</dt><dd data-remaining></dd><dt>Additional disk space needed</dt><dd data-space></dd></dl>
@@ -36,7 +36,7 @@ export function mapAssetsMenu(service){
       text('[data-space]',format(s.spaceNeededBytes));
       text('[data-folder]',s.folderLabel??'Not selected');
       const phrases={checking:'Checking saved files. No download has started.',downloading:'Downloading map files.',pausing:'Finishing the current files, then stopping.',paused:'Paused. Completed files are saved.',cancelled:'Download cancelled. Completed files are kept for resuming.',ready:'Map files are saved and ready to use.',reconnect:'Reconnect the saved folder to use local maps.'};
-      let message=s.issue??s.warning??phrases[s.state]??(s.upToDate?'The current map package is saved.':s.installed?'A map update is available. Only changed files are needed.':'Choose a folder to save the map package.');
+      let message=s.issue??s.warning??(s.restoringFolder?'Checking saved folder. The map can stream while this runs.':phrases[s.state])??(s.upToDate?'The current map package is saved.':s.installed?'A map update is available. Only changed files are needed.':'Choose a folder to save the map package.');
       if(!s.issue&&s.retry&&s.state==='downloading')message=`The server is temporarily unavailable${s.retry.status?` (HTTP ${s.retry.status})`:''}. Retrying ${s.retry.path.split('/').pop()} after a short wait. Completed files are saved.`;
       if(!s.supported)message='This browser cannot choose a persistent map folder. Use streaming, or open Foundry over HTTPS in a supported desktop browser.';
       text('[data-message]',message);c.querySelector('[data-message]').classList.toggle('error',!!s.issue);
@@ -54,11 +54,11 @@ export function mapAssetsMenu(service){
       text('[data-elapsed]',formatDuration(t.elapsedMs/1000));
       const button=a=>c.querySelector(`[data-act="${a}"]`);
       button('choose').disabled=!s.supported||s.active||!s.files;button('reconnect').hidden=!s.folder;button('reconnect').disabled=s.active||!s.supported;
-      button('download').disabled=!s.files||!s.folder||s.active||!s.supported||s.state==='reconnect';button('repair').disabled=!s.files||!s.folder||s.active||!s.supported;
+      button('download').disabled=!s.files||!s.folderReady||s.active||!s.supported||s.state==='reconnect';button('repair').disabled=button('download').disabled;
       button('download').textContent=s.remainingBytes?`Download ${format(s.remainingBytes)}`:'Use saved maps';
       button('download').hidden=s.active;
       if(s.upToDate&&s.choice==='local'){button('download').textContent='Using saved maps';button('download').disabled=true;}
-      button('pause').hidden=!s.active;button('cancel').hidden=!s.active;button('stream').disabled=s.active;
+      button('pause').hidden=!s.active;button('cancel').hidden=!s.active;button('stream').disabled=s.active||!s.files;
     }
     async act(action){
       if(this.actionBusy)return;

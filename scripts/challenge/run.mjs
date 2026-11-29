@@ -6,38 +6,41 @@
 // it may act, the option is offered and unused) and writes the run. Each change is made on the run as
 // it stands in the scene, one at a time, so two arriving together can't undo each other.
 //
-// A player's view (0.98.2): the tracks, the stages by number, and who has acted. No read-aloud text,
-// no approaches, no spells: nothing that guides them. Their own character's set-up rolls show as
-// skill buttons with their bonus (a used one crossed out, the DC if the challenge shows DCs), and
-// "Use a spell instead". The GM's: everything, with every DC; each approach a card to drag onto a
-// character, and a Something else card (0.98.6); each character's set-up rolls (roll one, or Roll
-// all), rulings on spell requests, skip, a success or failure of their own, next stage and end early.
-// At the end, the result for everyone; the outcome's text and effects, and applying them, for the GM.
+// The GM drags actors onto approach cards and launches each card's roll in Epic. Players see
+// the challenge tracks, stage numbers and roll results. Read-aloud text and effects stay in the GM view.
 //
 // Who takes part (0.98.4): nobody at the start. The GM adds the main party's player characters with a
 // click (0.98.5), or anyone else by dragging an actor or a group from the Actors directory onto the
 // panel, and can take them out again; a skip can be taken back for the stage.
 //
 // A test run (the builder's "Test this challenge"): the GM's view of the draft, kept nowhere, rolls
-// quiet, effects not applied, with a switch to see the players' view of it.
+// presented in Epic, with challenge effects isolated and a switch to see the players' view.
 import { shellHead, movable, placeKept } from "../ui-shell.mjs";
+import { clampTo } from "../float-panel.mjs";
 import { isPrimaryGM } from "../authority.mjs";
 import {
-  RESULTS, SPELL_EFFECTS, SKILLS, ABILITIES, optionLabel, startRun, currentStage, actedIn, canAct, requestSpell,
+  RESULTS, SPELL_EFFECTS, SKILLS, ABILITIES, optionLabel, startRun, currentStage, actedIn, requestSpell,
   ruleSpell, gmMark, skipActor, canAdvance, everyoneActed, nextStage, endEarly, contributions,
   addMember, removeMember, unskipActor, stillToAct,
-  pendingRolls, pendingFor, assignRoll, unassignRoll, pendingTerms, canRollPending, rollPending, gmRule
+  stageOutcome, stageDestination, approachDamage, approachEffect, approachEffectOptions, cancelGroupRoll, pendingRolls, pendingFor, unassignRoll, pendingTerms, canRollPending, rollPending,
+  startTracker, markTracker, moveTracker, addRunApproach, approachMembers, approachRollOptions, setApproachMembers, recordEpicApproach, isStageBypassed
 } from "./model.mjs";
-import { applyEffect, effectLine, postSummary } from "./effects.mjs";
+import { epicCheckResult, rollEpicApproach } from "./flash.mjs";
+import { challengeJournalView, decorateChallengeJournal } from "./journal.mjs";
+import { applyEffect, effectLine, postDamage, postSummary } from "./effects.mjs";
 import { sceneParties, groupMembers, partyMeta } from "../party-groups.mjs";
+
+import { RealmDialog } from "../ui-theme.mjs";
+import { calendariaClock } from "../city/transit.mjs";
 
 const ID = "kg-realms";
 const SOCKET = `module.${ID}`;
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
+const stageNumber = (run, index) => run.tracker ? index + 1 : run.stages.slice(0, index + 1).filter(stage => !isStageBypassed(run, stage)).length;
 const signed = (n) => `${n >= 0 ? "+" : ""}${n}`;
-const playersOf = (actor) => Array.from(game.users ?? []).filter((u) => u.active && !u.isGM && actor?.testUserPermission?.(u, "OWNER"));
-/** The drag type of an approach card or the Something else card (never text/plain: Foundry's own drops ignore it). */
-const CARD = "application/x-kgr-sc-card";
+const STAGE_BANNER_MS = 2800;
+const STAGE_LABELS = { full: "Success", partial: "Partial Success", fail: "Failure" };
+const ACTOR_DRAG = "application/x-kgr-challenge-actor";
 const ALL_OPTIONS = [...Object.keys(SKILLS).map((k) => `skill:${k}`).sort((a, b) => optionLabel(a).localeCompare(optionLabel(b))), ...Object.keys(ABILITIES).map((k) => `check:${k}`)];
 
 /** The bonus an actor rolls an option with. */
@@ -48,24 +51,34 @@ export function optionBonus(actor, key) {
   return Number(ab?.check?.total ?? ab?.checkBonus ?? ab?.mod ?? 0) || 0;
 }
 
-/** The system's roll for an option, with its dialog and card. The total, or null if cancelled. */
-export async function rollOption(actor, key, { dc = null, advantage = false, flavor = "", chat = true, dialog = true } = {}) {
+const CRITICAL_GUIDANCE = [
+  { natural: 20, field: "criticalSuccess", label: "Critical success", tone: "ok" },
+  { natural: 1, field: "criticalFailure", label: "Critical failure", tone: "no" }
+];
+
+function criticalGuidance(stage, rule, title = rule.label) {
+  const text = stage?.[rule.field]?.trim();
+  return text ? `<div class="sc-critical ${rule.tone}"><b>${esc(title)}</b>${challengeJournalView(text)}</div>` : "";
+}
+
+/** The system's roll for an option, with its dialog and card. The check result, or null if cancelled. */
+export async function rollOption(actor, key, { dc = null, advantage = false, disadvantage = false, flavor = "", chat = true, dialog = true } = {}) {
   const [type, k] = String(key).split(":");
   try {
     if (foundry.utils.isNewerVersion(game.system.version, "3.99")) {
-      const config = { ...(type === "skill" ? { skill: k } : { ability: k }), ...(dc != null ? { target: dc } : {}), ...(advantage ? { advantage: true } : {}) };
+      const config = { ...(type === "skill" ? { skill: k } : { ability: k }), ...(dc != null ? { target: dc } : {}), ...(advantage ? { advantage: true } : disadvantage ? { disadvantage: true } : {}) };
       const r = await (type === "skill" ? actor.rollSkill(config, dialog ? {} : { configure: false }, chat ? { data: { flavor } } : { create: false }) : actor.rollAbilityCheck(config, dialog ? {} : { configure: false }, chat ? { data: { flavor } } : { create: false }));
       const roll = Array.isArray(r) ? r[0] : r;
-      return Number.isFinite(roll?.total) ? roll.total : null;
+      return epicCheckResult(roll);
     }
-    const opts = { ...(dc != null ? { targetValue: dc } : {}), ...(advantage ? { advantage: true } : {}), flavor, ...(dialog ? {} : { fastForward: true }), ...(chat ? {} : { chatMessage: false }) };
+    const opts = { ...(dc != null ? { targetValue: dc } : {}), ...(advantage ? { advantage: true } : disadvantage ? { disadvantage: true } : {}), flavor, ...(dialog ? {} : { fastForward: true }), ...(chat ? {} : { chatMessage: false }) };
     const roll = await (type === "skill" ? actor.rollSkill(k, opts) : actor.rollAbilityTest(k, opts));
-    return Number.isFinite(roll?.total) ? roll.total : null;
+    return epicCheckResult(roll);
   } catch (err) {
     console.warn(`${ID} | skill challenge: the system's roll failed, rolling d20 + bonus instead:`, err);
-    const roll = await new Roll(advantage ? "2d20kh + @mod" : "1d20 + @mod", { mod: optionBonus(actor, key) }).evaluate();
+    const roll = await new Roll(advantage ? "2d20kh + @mod" : disadvantage ? "2d20kl + @mod" : "1d20 + @mod", { mod: optionBonus(actor, key) }).evaluate();
     if (chat) await roll.toMessage({ flavor, speaker: ChatMessage.getSpeaker({ actor }) });
-    return roll.total;
+    return epicCheckResult(roll);
   }
 }
 
@@ -105,15 +118,22 @@ export function sceneRun(scene) {
 
 export class ChallengeRun {
   constructor() {
-    this.el = null; this.min = false; this.previewRun = null; this.asPlayer = false; this.spellFor = null;
-    // The Something else form open on a character's row (0.98.6), and what's in it, kept across redraws.
-    this.elseFor = null; this.elseForm = null;
+    this.el = null; this.min = false; this.previewRun = null; this.asPlayer = false;
+    this.approachChoices = new Map();
+    this.gmControlsHeight = "";
+    this.epicInFlight = null;
     // Set-up rolls being rolled here, by id; a card drag under way (a redraw would end it).
+    this.rollChoices = new Map();
     this.busy = new Set(); this.dragging = false; this.renderLater = false; this.rollingAll = false;
     this.queue = Promise.resolve(); this.html = "";
+    this.heldCalendar = null;
+    this.stageClock = null; this.stageBannerKey = ""; this.stageBannerTimeout = null;
+    this.onLayout = () => this.#place();
+    this.bannerSize = null;
+    this.tickTimer = null; this.tickContext = null; this.ticksMuted = false;
   }
 
-  #resetLocal() { this.spellFor = null; this.elseFor = null; this.elseForm = null; }
+  #resetLocal() { this.rollChoices.clear(); this.approachChoices.clear(); }
   // viewAs (the test's players' view: whose player) is kept across switching views, and reset with a new test.
 
   /** The run under way on a scene (the viewed one by default). */
@@ -127,8 +147,9 @@ export class ChallengeRun {
 
   /* ---------------------------------------------------------------- the GM's side: changing the run */
 
-  async start(scene, challenge, party) {
-    const run = startRun(challenge, party, { now: game.time.worldTime, scene: scene.id, runId: foundry.utils.randomID() });
+  async start(scene, challenge, party, { tracker = false } = {}) {
+    const options = { now: game.time.worldTime, scene: scene.id, runId: foundry.utils.randomID() };
+    const run = tracker ? startTracker(challenge, options) : startRun(challenge, party, options);
     this.previewRun = null; this.asPlayer = false; this.min = false; this.#resetLocal();
     await scene.setFlag(ID, "challengeRun", JSON.stringify(run));
     // The hook is the GM's to read out: the card everyone sees has only the name and the goal.
@@ -137,8 +158,9 @@ export class ChallengeRun {
   }
 
   /** A test run of the builder's draft for this GM: the GM's view, kept nowhere, nothing applied. */
-  preview(challenge, party) {
-    this.previewRun = startRun(challenge, party, { scene: canvas?.scene?.id ?? "", runId: "preview" });
+  preview(challenge, party, { tracker = false } = {}) {
+    const options = { scene: canvas?.scene?.id ?? "", runId: "preview" };
+    this.previewRun = tracker ? startTracker(challenge, options) : startRun(challenge, party, options);
     this.asPlayer = false; this.viewAs = null; this.min = false; this.#resetLocal();
     this.render();
   }
@@ -150,18 +172,42 @@ export class ChallengeRun {
    * On the scene's current run, one change at a time. A test run takes the change instead, unless it is
    * for the scene's run (`live`: a player's message, which a GM's test must not swallow).
    */
-  change(fn, scene = this.scene, { live = false } = {}) {
+  async change(fn, scene = this.scene, { live = false } = {}) {
     if (!game.user.isGM) return Promise.resolve(null);
-    if (this.previewRun && !live) { const out = fn(this.previewRun); this.render(); return Promise.resolve(out); }
+    if (this.previewRun && !live) {
+      const run = this.previewRun, stage = run.stage, result = run.result;
+      const out = await fn(run);
+      if (out) this.#completeStage(run, stage, result);
+      this.render();
+      return Promise.resolve(out);
+    }
     const job = this.queue.then(async () => {
       const run = sceneRun(scene);
       if (!run) return null;
-      const out = fn(run);
-      if (out) await scene.setFlag(ID, "challengeRun", JSON.stringify(run));
+      const stage = run.stage, result = run.result;
+      const out = await fn(run);
+      if (out) {
+        const completed = this.#completeStage(run, stage, result);
+        await scene.setFlag(ID, "challengeRun", JSON.stringify(run));
+        if (completed?.seconds) {
+          try {
+            await game.time.advance(completed.seconds, { kgRealmsSkillChallenge: run.id });
+          } catch (err) {
+            console.error(`${ID} | skill challenge clock:`, err);
+            ui.notifications.error(`KG Realms: Stage resolved, but the world clock did not advance: ${err.message}`);
+          }
+        }
+      }
       return out;
     }).catch((err) => { console.error(`${ID} | skill challenge:`, err); ui.notifications.error(`KG Realms: the challenge could not be updated: ${err.message}`); return null; });
     this.queue = job;
     return job;
+  }
+
+  #completeStage(run, stage, priorResult) {
+    if (run.tracker) return run.stage > stage ? run.stageTransition : null;
+    if (priorResult || (run.stage === stage && !run.result)) return null;
+    return run.stageTransition = { ...stageOutcome(run, stage), stage, at: Date.now() };
   }
 
   async end(scene = this.scene) {
@@ -180,14 +226,14 @@ export class ChallengeRun {
       // skills and the DC come from the run, not the message.
       return this.change((run) => {
         const p = run.id === m.run && pendingRolls(run).find((x) => x.id === m.pending);
-        if (!p || !game.actors.get(p.actor)?.testUserPermission(user, "OWNER")) return null;
-        return rollPending(run, p.id, { option: m.option, total: Number(m.total) });
+        if (run.tracker || !p || !game.actors.get(p.actor)?.testUserPermission(user, "OWNER")) return null;
+        return rollPending(run, p.id, { option: m.option, total: Number(m.total), natural: m.natural });
       }, scene, { live: true });
     }
     const actor = game.actors.get(m.actor);
     if (!actor || !actor.testUserPermission(user, "OWNER")) return;
     if (m.type === "challenge-spell") {
-      return this.change((run) => run.id === m.run && requestSpell(run, { actor: actor.id, spell: m.spell, text: m.text }), scene, { live: true }).then((ok) => {
+      return this.change((run) => !run.tracker && run.id === m.run && requestSpell(run, { actor: actor.id, spell: m.spell, text: m.text }), scene, { live: true }).then((ok) => {
         if (ok) ui.notifications.info(`KG Realms: ${actor.name} asks for ${m.spell} to count.`);
       });
     }
@@ -202,16 +248,16 @@ export class ChallengeRun {
   async #rollPending(pendingId, option, { dialog = true } = {}) {
     const run = this.run, p = pendingRolls(run).find((x) => x.id === pendingId), actor = game.actors.get(p?.actor);
     if (!run || !p || !actor || this.busy.has(pendingId) || !canRollPending(run, p, option)) return false;
-    const terms = pendingTerms(run, p);
+    const terms = pendingTerms(run, p, option);
     this.busy.add(pendingId); this.render();
     try {
       const showDC = game.user.isGM || run.rules.showDC;
       // The roll's card is public: the stage by number and the skill, never the stage's title or the approach's text.
-      const flavor = `${run.name}: stage ${run.stage + 1}, ${optionLabel(option)}${terms.advantage ? " (advantage)" : ""}`;
-      const total = await rollOption(actor, option, { dc: showDC ? terms.dc : null, advantage: terms.advantage, flavor, chat: !this.previewRun, dialog });
-      if (total == null) return false;
-      if (game.user.isGM) return !!(await this.change((r) => r.id === run.id && rollPending(r, pendingId, { option, total })));
-      game.socket.emit(SOCKET, { type: "challenge-roll", scene: this.scene.id, run: run.id, pending: pendingId, option, total, user: game.user.id });
+      const flavor = `${this.isPreview ? "[Test] " : ""}${run.name}: stage ${stageNumber(run, run.stage)}, ${optionLabel(option)}${terms.advantage ? " (advantage)" : terms.disadvantage ? " (disadvantage)" : ""}`;
+      const result = await rollOption(actor, option, { dc: showDC ? terms.dc : null, advantage: terms.advantage, disadvantage: terms.disadvantage, flavor, chat: true, dialog });
+      if (!result) return false;
+      if (game.user.isGM) return !!(await this.change((r) => r.id === run.id && rollPending(r, pendingId, { option, ...result })));
+      game.socket.emit(SOCKET, { type: "challenge-roll", scene: this.scene.id, run: run.id, pending: pendingId, option, ...result, user: game.user.id });
       return true;
     } catch (err) {
       console.error(`${ID} | skill challenge roll:`, err);
@@ -245,23 +291,155 @@ export class ChallengeRun {
     if (skipped.length) ui.notifications.warn(`KG Realms: not rolled, every skill on it is used up: ${skipped.join(", ")}. Take it off or set up another.`);
   }
 
-  #askSpell(actorId) {
-    const run = this.run, form = this.el?.querySelector(`[data-sc-spellform="${actorId}"]`);
-    const spell = form?.querySelector("[name=spell]")?.value?.trim(), text = form?.querySelector("[name=text]")?.value?.trim() ?? "";
-    if (!run || !spell) return ui.notifications.warn("KG Realms: name the spell first.");
-    this.spellFor = null;
-    if (game.user.isGM) return this.change((r) => requestSpell(r, { actor: actorId, spell, text }));
-    game.socket.emit(SOCKET, { type: "challenge-spell", scene: this.scene.id, run: run.id, user: game.user.id, actor: actorId, spell, text });
-    this.render();
-  }
-
   /* ---------------------------------------------------------------- the view */
 
-  close() { this.el?.remove(); this.el = null; this.html = ""; }
+  close() {
+    if (this.el) window.removeEventListener("resize", this.onLayout);
+    this.el?.remove(); this.el = null; this.html = "";
+    this.#clearStageBanner();
+    this.#holdCalendar(false);
+  }
+
+  #holdCalendar(hold) {
+    if (hold) {
+      const clock = calendariaClock();
+      if (clock?.running) {
+        clock.stop();
+        this.heldCalendar = clock;
+      }
+    } else if (this.heldCalendar) {
+      const clock = this.heldCalendar;
+      this.heldCalendar = null;
+      if (!clock.running) clock.start();
+    }
+  }
+
+  #clearStageBanner() {
+    this.bannerSize?.disconnect();
+    this.bannerSize = null;
+    this.stageClock?.remove();
+    this.stageClock = null;
+    this.stageBannerKey = "";
+    clearTimeout(this.stageBannerTimeout);
+    clearInterval(this.tickTimer);
+    if (this.tickUnlock) {
+      document.removeEventListener("click", this.tickUnlock);
+      document.removeEventListener("keydown", this.tickUnlock);
+      this.tickUnlock = null;
+    }
+    this.tickTimer = null;
+  }
+
+  #playTick() {
+    const context = this.tickContext;
+    if (this.ticksMuted || context?.state !== "running") return;
+    const oscillator = context.createOscillator(), gain = context.createGain();
+    const now = context.currentTime;
+    oscillator.type = "triangle";
+    oscillator.frequency.setValueAtTime(680, now);
+    oscillator.frequency.exponentialRampToValueAtTime(360, now + 0.045);
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(0.026, now + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.start(now);
+    oscillator.stop(now + 0.055);
+  }
+
+  #unlockTicks() {
+    try {
+      this.tickContext ??= new AudioContext();
+      this.tickContext.resume().catch(() => {});
+    } catch { /* The visual cue is available when audio cannot play. */ }
+  }
+
+  #renderStageBanner(run) {
+    const transition = run.stageTransition;
+    const remaining = transition ? Math.min(STAGE_BANNER_MS, transition.at + STAGE_BANNER_MS - Date.now()) : 0;
+    const showingOutcome = remaining > 0 && STAGE_LABELS[transition.result];
+    const mode = showingOutcome ? `${transition.stage}:${transition.at}` : run.result ? "" : String(run.stage);
+    const key = mode === "" ? "" : `${run.scene}:${run.id}:${mode}`;
+    if (key === this.stageBannerKey) {
+      if (run.tracker && this.stageClock) this.#updateTrackerTallies(run, this.stageClock);
+      return;
+    }
+    this.#clearStageBanner();
+    if (!key) return;
+    this.stageBannerKey = key;
+    const banner = document.createElement("aside");
+    banner.className = `kgr-ui kgr-stage-banner ${showingOutcome ? transition.result : "held"}`;
+    const label = document.createElement("div");
+    label.setAttribute("role", "status");
+    label.innerHTML = showingOutcome
+      ? `<strong>${STAGE_LABELS[transition.result]}</strong><span>Stage ${stageNumber(run, transition.stage)} complete</span>`
+      : `<strong>Stage ${stageNumber(run, run.stage)}</strong><span>Time is slowed as it is decided what to do next....</span>`;
+    if (run.tracker) {
+      banner.classList.add("kgr-tracker-banner");
+      const layout = document.createElement("div");
+      layout.className = "sc-banner-layout";
+      label.className = "sc-banner-status";
+      const tally = (mark, title, tone) => {
+        const element = document.createElement("div");
+        element.className = `sc-banner-tally ${tone}`;
+        element.dataset.mark = mark;
+        element.innerHTML = `<span class="sc-banner-label">${title}</span><output></output><span class="sc-banner-pips" aria-hidden="true"></span>`;
+        return element;
+      };
+      layout.append(tally("succ", "Required successes", "ok"), label, tally("fail", "Allowed failures", "no"));
+      banner.append(layout);
+      this.#updateTrackerTallies(run, banner);
+    } else {
+      banner.append(label);
+    }
+    if (showingOutcome) {
+      this.stageBannerTimeout = setTimeout(() => this.render(), remaining);
+    } else if (!this.isPreview) {
+      const sound = document.createElement("button");
+      sound.type = "button";
+      const updateSound = () => {
+        sound.textContent = this.ticksMuted ? "Unmute ticking" : "Mute ticking";
+      };
+      updateSound();
+      sound.addEventListener("click", () => {
+        this.ticksMuted = !this.ticksMuted;
+        if (!this.ticksMuted) this.#unlockTicks();
+        updateSound();
+      });
+      banner.append(sound);
+      this.tickUnlock = () => { if (!this.ticksMuted) this.#unlockTicks(); };
+      document.addEventListener("click", this.tickUnlock, { once: true });
+      document.addEventListener("keydown", this.tickUnlock, { once: true });
+      this.tickTimer = setInterval(() => this.#playTick(), 1000);
+    }
+    this.stageClock = banner;
+    document.body.append(banner);
+    if (globalThis.ResizeObserver) {
+      this.bannerSize = new ResizeObserver(this.onLayout);
+      this.bannerSize.observe(banner);
+    }
+    this.#place();
+  }
+
+  #updateTrackerTallies(run, banner) {
+    for (const mark of ["succ", "fail"]) {
+      const tally = banner.querySelector(`[data-mark="${mark}"]`);
+      const count = run[mark], goal = run.goal[mark];
+      const value = `${count} of ${goal}`;
+      const output = tally.querySelector("output");
+      if (output.textContent === value) continue;
+      output.textContent = value;
+      tally.querySelector(".sc-banner-pips").innerHTML = Array.from({ length: goal }, (_, index) =>
+        `<i class="${index < count ? "filled" : ""}"></i>`).join("");
+    }
+  }
 
   render() {
     const run = this.run;
     if (!run) return this.close();
+    const live = this.activeRun();
+    this.#holdCalendar(isPrimaryGM() && !!live && !live.result);
+    this.#renderStageBanner(run);
     if (!this.el) {
       this.el = document.createElement("section");
       this.el.className = "kgr-ui kgr-panel kgr-challenge-run";
@@ -270,69 +448,113 @@ export class ChallengeRun {
       this.el.addEventListener("change", (e) => {
         const t = e.target;
         if (t.dataset?.scGive !== undefined) this.change((r) => { r.gives[t.dataset.scGive] = t.value; return true; });
-        if (t.dataset?.scViewas !== undefined) { this.viewAs = t.value; this.spellFor = null; t.blur(); this.render(); }
+        if (t.dataset?.scApproachChoice) this.approachChoices.set(t.dataset.scApproachChoice, t.value);
+        if (t.dataset?.scRollChoice) this.rollChoices.set(t.dataset.scRollChoice, t.value);
+        if (t.dataset?.scViewas !== undefined) { this.viewAs = t.value; t.blur(); this.render(); }
       });
-      // The Something else form's fields, kept on this client as they're typed, so a redraw keeps them.
-      const keepElse = (e) => { const t = e.target; if (t.closest?.("[data-sc-else]") && this.elseForm && t.name) this.elseForm[t.name] = t.value; };
-      this.el.addEventListener("input", keepElse);
-      this.el.addEventListener("change", keepElse);
-      const dropOk = () => game.user.isGM && this.gmView && !this.run?.result;
-      const isCard = (e) => Array.from(e.dataTransfer?.types ?? []).includes(CARD);
-      const clearTargets = () => this.el.querySelectorAll(".sc-target").forEach((x) => x.classList.remove("sc-target"));
-      // An approach card, or the Something else card, dragged onto a character (0.98.6).
-      this.el.addEventListener("dragstart", (e) => {
-        const card = e.target.closest?.("[data-sc-card]");
-        if (!card || !dropOk()) return;
-        e.dataTransfer.setData(CARD, card.dataset.scCard);
-        e.dataTransfer.effectAllowed = "copy";
-        this.dragging = true; this.el.classList.add("sc-carding");
+      const dropOk = () => this.gmView && !this.run?.tracker && !this.run?.result;
+      const clearTargets = () => this.el.querySelectorAll(".sc-target").forEach(row => row.classList.remove("sc-target"));
+      this.el.addEventListener("dragstart", event => {
+        const actor = event.target.closest?.("[data-sc-actor-drag]")?.dataset.scActorDrag;
+        if (!actor || !dropOk()) return;
+        event.dataTransfer.setData(ACTOR_DRAG, actor);
+        event.dataTransfer.effectAllowed = "copy";
+        this.dragging = true;
       });
       this.el.addEventListener("dragend", () => {
-        this.dragging = false; this.el.classList.remove("sc-carding"); clearTargets();
+        this.dragging = false;
+        clearTargets();
         if (this.renderLater) { this.renderLater = false; this.render(); }
       });
-      // The GM drops an actor (or a group) from the Actors directory anywhere on the panel to add them.
-      this.el.addEventListener("dragover", (e) => {
+      this.el.addEventListener("dragover", event => {
         if (!dropOk()) return;
-        if (isCard(e)) {
-          const row = e.target.closest?.("[data-sc-person]");
+        clearTargets();
+        const card = event.target.closest?.("[data-sc-approach-drop]");
+        if (card && this.epicInFlight) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        this.el.classList.toggle("sc-dropping", !card);
+        if (card) card.classList.add("sc-target");
+      });
+      this.el.addEventListener("dragleave", event => {
+        if (!this.el.contains(event.relatedTarget)) {
+          this.el.classList.remove("sc-dropping");
           clearTargets();
-          if (!row) return;
-          e.preventDefault(); e.dataTransfer.dropEffect = "copy"; row.classList.add("sc-target");
-          return;
         }
-        e.preventDefault(); this.el.classList.add("sc-dropping");
       });
-      this.el.addEventListener("dragleave", (e) => { if (!this.el.contains(e.relatedTarget)) { this.el.classList.remove("sc-dropping"); clearTargets(); } });
-      this.el.addEventListener("drop", (e) => {
-        this.el.classList.remove("sc-dropping"); clearTargets();
+      this.el.addEventListener("drop", event => {
+        this.el.classList.remove("sc-dropping");
+        clearTargets();
         if (!dropOk()) return;
-        e.preventDefault();
-        if (isCard(e)) return this.#dropCard(e.dataTransfer.getData(CARD), e.target.closest?.("[data-sc-person]")?.dataset.scPerson);
-        this.#drop(e).catch((err) => { console.error(`${ID} | skill challenge drop:`, err); ui.notifications.error(`KG Realms: that could not be added: ${err.message}`); });
+        event.preventDefault();
+        this.#drop(event).catch(err => {
+          console.error(`${ID} | skill challenge drop:`, err);
+          ui.notifications.error(`KG Realms: ${err.message}`);
+        });
       });
-      movable(this.el, "challenge-run", { redock: () => this.#place() });
+      movable(this.el, "challenge-run", { moved: this.onLayout, redock: () => {
+        Object.assign(this.el.style, { left: "", top: "", right: "" });
+        this.#place();
+      } });
       document.body.append(this.el);
+      window.addEventListener("resize", this.onLayout);
     }
     // Not in the middle of dragging a card: a redraw would drop it. Once it ends.
     if (this.dragging) { this.renderLater = true; return; }
     // Don't redraw over a spell request or a note being typed (its fields only: a button keeps focus after a click).
     const f = document.activeElement;
-    if (this.el.contains(f) && f.matches?.("[data-sc-spellform] input, [data-sc-keep] input, [data-sc-keep] select")) {
+    if (this.el.contains(f) && f.matches?.("[data-sc-keep] input, [data-sc-keep] select")) {
       if (!this.waitBlur) { this.waitBlur = true; f.addEventListener("blur", () => { this.waitBlur = false; this.render(); }, { once: true }); }
       return;
     }
+    this.el.hidden = Boolean(run.tracker && !this.gmView && !this.isPreview);
+    this.el.classList.toggle("sc-tracker", !!run.tracker);
     this.el.classList.toggle("kgr-min", this.min);
     const html = this.#html(run);
-    if (html !== this.html) { this.el.innerHTML = html; this.html = html; }
+    if (html !== this.html) {
+      const scroll = this.el.querySelector(".sc-body")?.scrollTop ?? 0;
+      const oldControls = this.el.querySelector(".sc-gm-controls");
+      const gmScroll = oldControls?.scrollTop ?? 0;
+      if (oldControls) this.gmControlsHeight = oldControls.style.height;
+      const referenceKey = `${run.id}:${run.stage}`;
+      const referenceOpen = this.criticalReferenceKey === referenceKey && this.el.querySelector(".sc-critical-reference")?.open;
+      this.el.innerHTML = html;
+      decorateChallengeJournal(this.el);
+      const body = this.el.querySelector(".sc-body");
+      if (body) body.scrollTop = scroll;
+      const controls = this.el.querySelector(".sc-gm-controls");
+      if (controls) {
+        controls.style.height = this.gmControlsHeight;
+        controls.scrollTop = gmScroll;
+      }
+      if (referenceOpen) {
+        const reference = this.el.querySelector(".sc-critical-reference");
+        if (reference) reference.open = true;
+      }
+      this.html = html;
+      this.criticalReferenceKey = referenceKey;
+    }
     this.#place();
   }
 
-  #place() { if (this.el && !placeKept(this.el, "challenge-run")) Object.assign(this.el.style, { left: "", top: "" }); }
+  #place() {
+    const el = this.el;
+    if (!el || el.classList.contains("dragging")) return;
+    const bannerBottom = this.stageClock?.getBoundingClientRect?.().bottom ?? 0;
+    const dock = Math.max(64, Math.ceil(bannerBottom) + 8);
+    // A drag updates inline coordinates before the saved panel setting is written.
+    if (el.style.top || placeKept(el, "challenge-run")) {
+      const [left, top] = clampTo(el, parseInt(el.style.left, 10) || 0, parseInt(el.style.top, 10) || 0);
+      Object.assign(el.style, { left: `${left}px`, top: `${top}px`, right: "auto" });
+      el.style.setProperty("--kgr-run-top", `${top}px`);
+    } else {
+      el.style.setProperty("--kgr-run-top", `${dock}px`);
+    }
+  }
 
   #head(run) {
     const stage = currentStage(run);
-    const where = `stage ${run.stage + 1} of ${run.stages.length}`;
+    const where = `stage ${stageNumber(run, run.stage)} of ${stageNumber(run, run.stages.length - 1)}`;
     const eyebrow = `${this.isPreview ? "Test" : "Skill challenge"} · ${run.result ? "complete" : this.gmView ? `${stage?.title ?? ""} · ${where}` : where}`;
     return shellHead({ icon: "fa-dice-d20", eyebrow, title: run.name, min: { attr: 'data-sc="min"', on: this.min }, close: game.user.isGM ? { attr: 'data-sc="close"', title: this.isPreview ? "End the test" : "Close the challenge for everyone" } : null });
   }
@@ -347,39 +569,201 @@ export class ChallengeRun {
   }
 
   #html(run) {
+    if (run.tracker) return this.#trackerHtml(run);
     if (this.min) return this.#head(run);
     // In the players' view of a test, which character's player is looking (0.98.8).
     const seen = this.#viewedAs(run);
     const pick = this.asPlayer && run.party.length ? `<label class="sc-viewas">As the player of <select data-sc-viewas>${run.party.map((p) => `<option value="${p.id}" ${p.id === seen?.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>` : "";
-    const banner = this.isPreview ? `<p class="sc-preview"><i class="fa-solid fa-flask"></i> <span>Test run: rolls are quiet, and nothing is saved, posted or applied.${this.asPlayer ? ` This is what ${run.party.length ? "that character's player sees" : "the players see"}.` : ""}</span>
+    const banner = this.isPreview ? `<p class="sc-preview"><i class="fa-solid fa-flask"></i> <span>Test run: rolls post to chat. Challenge progress, time and effects are isolated.${this.asPlayer ? ` This is what ${run.party.length ? "that character's player sees" : "the players see"}.` : ""}</span>
       ${pick}<button type="button" data-sc="view-as">${this.asPlayer ? "Back to the GM's view" : "See the players' view"}</button></p>` : "";
     return `${this.#head(run)}<div class="sc-body">${banner}${run.result ? this.#outcome(run) : this.#stage(run)}</div>`;
   }
 
+  #trackerHtml(run) {
+    const preview = this.isPreview ? `<button type="button" class="sc-preview-toggle" data-sc="view-as">${this.asPlayer ? "Back to GM view" : "Preview player view"}</button>` : "";
+    if (!this.gmView) return preview ? `<div class="sc-tracker-preview">${preview}</div>` : "";
+    const head = shellHead({ icon: "fa-dice-d20", eyebrow: "GM controls", title: run.name,
+      close: { attr: 'data-sc="close"', title: "Close skill challenge" }, extra: preview });
+    const tally = run.tracker[run.stage];
+    return `${head}<div class="sc-tracker-body">
+      <div class="sc-tracker-stage"><b>Stage ${run.stage + 1}</b><span><span class="ok">${tally.succ} ${tally.succ === 1 ? "Success" : "Successes"}</span>
+        <span class="no">${tally.fail} ${tally.fail === 1 ? "Failure" : "Failures"}</span></span></div>
+      <div class="sc-tracker-actions">
+        <button type="button" data-sc="tracker-prev" ${run.stage === 0 ? "disabled" : ""}>Prev Stage</button>
+        <button type="button" data-sc="tracker-fail" class="no">Add Failure</button>
+        <button type="button" data-sc="tracker-succ" class="ok">Add Success</button>
+        <button type="button" data-sc="tracker-next" class="primary">Next Stage</button>
+      </div>
+    </div>`;
+  }
+
   #stage(run) {
     const gm = this.gmView, stage = currentStage(run), acted = actedIn(run);
+    let number = 0;
     const rounds = run.stages.map((s, i) => {
-      const acts = run.acts.filter((a) => a.stage === i && a.success != null);
-      const sub = i < run.stage ? `${acts.filter((a) => a.success).length} ✓ ${acts.filter((a) => !a.success).length} ✗` : i === run.stage ? "now" : "";
-      return `<div class="sc-round ${i < run.stage ? "done" : i === run.stage ? "now" : ""}"><b>${gm ? esc(s.title) : `Stage ${i + 1}`}</b><small>${esc(sub)}</small></div>`;
+      if (isStageBypassed(run, s)) return "";
+      number += 1;
+      const counts = stageOutcome(run, i);
+      const visited = run.stageHistory ? run.stageHistory.includes(i) : i < run.stage;
+      const sub = visited ? `${counts.successes} ✓ ${counts.failures} ✗` : i === run.stage ? "now" : "";
+      return `<div class="sc-round ${visited ? "done" : i === run.stage ? "now" : ""}"><b>${gm ? esc(s.title) : `Stage ${number}`}</b><small>${esc(sub)}</small></div>`;
     }).join("");
-    // The GM's alone: the read-aloud text, the approach cards (dragged onto a character) and the spells.
+    // The GM sees read-aloud text, the approach drop targets and spell shortcuts.
     let gmOnly = "";
     if (gm) {
-      const grip = `<i class="fa-solid fa-grip-vertical sc-grip" aria-hidden="true"></i>`;
-      const approaches = stage.approaches.map((a, j) => `<div class="sc-appr sc-card" draggable="true" data-sc-card="${j}" title="Drag onto a character to set up this roll for them"><b>${grip}${esc(a.options.map(optionLabel).join(" or "))}</b><span class="sc-dc">DC ${a.dc}</span><span>${esc(a.text)}</span></div>`).join("");
-      const other = `<div class="sc-appr sc-card sc-else-card" draggable="true" data-sc-card="else" title="Drag onto a character: a success or failure you decide, or a roll you set up"><b>${grip}Something else</b><span></span><span>They try something the stage doesn't list: decide it, or set up a roll of your own.</span></div>`;
+      const approaches = stage.approaches.map((approach, index) => this.#approachCard(run, approach, index)).join("");
+      const other = `<div class="sc-appr sc-else-card" data-sc-approach-drop="else"><b>Something else</b><span>Drop an actor here to create a new approach.</span></div>`;
       const spells = stage.spells.length ? `<p class="sc-note"><i class="fa-solid fa-wand-sparkles"></i> Spells that count here: ${esc(stage.spells.join(", "))} (${esc(SPELL_EFFECTS[stage.spellEffect].toLowerCase())}).${stage.spellNote ? ` ${esc(stage.spellNote)}` : ""}</p>` : "";
-      gmOnly = `${run.stage === 0 && run.hook ? `<p class="sc-read">${esc(run.hook)}</p>` : ""}${stage.read ? `<p class="sc-read">${esc(stage.read)}</p>` : ""}
-      <div class="sc-sec"><span class="sc-lbl">Approaches <small>(drag a card onto a character: their player sees only the skills, never the text)</small></span>${approaches}${other}</div>${spells}`;
+      gmOnly = `${run.stage === 0 ? challengeJournalView(run.hook, { className: "sc-read" }) : ""}${challengeJournalView(stage.read, { className: "sc-read" })}
+      <div class="sc-sec"><span class="sc-lbl">Approaches <small>(drag actors onto an approach)</small></span>${approaches}${other}</div>${spells}
+      ${this.#criticalReference(stage)}`;
     }
     const markNote = gm ? '<label class="sc-marknote" data-sc-keep>Note for the next manual result (optional)<input name="marknote" maxlength="300"></label>' : "";
-    return `${this.#tracks(run)}${markNote}<div class="sc-rounds">${rounds}</div>
-      ${gmOnly}
-      ${this.#mine(run)}
-      <div class="sc-sec"><span class="sc-lbl">Taking part</span>${run.party.map((p) => this.#person(run, p, acted)).join("") || `<p class="sc-wait">${gm ? "Nobody yet: add who takes part below." : "The GM is choosing who takes part."}</p>`}</div>
-      ${gm ? this.#addable(run) : ""}
-      ${gm ? this.#gmBar(run) : ""}`;
+    const people = `<div class="sc-sec"><span class="sc-lbl">Taking part</span>${run.party.map(p => this.#person(run, p, acted)).join("") || `<p class="sc-wait">${gm ? "Nobody yet: add who takes part below." : "The GM is choosing who takes part."}</p>`}</div>`;
+    return `${this.#tracks(run)}<div class="sc-rounds">${rounds}</div>
+      ${this.#groupResults(run)}
+      ${gm ? `<section class="sc-gm-controls" aria-label="GM controls">
+        ${markNote}${gmOnly}${people}${this.#approachDamage(run)}${this.#addable(run)}${this.#gmBar(run)}
+      </section>` : this.#mine(run) + people}`;
+  }
+
+  #groupResults(run) {
+    const groups = (run.groups ?? []).filter(group => group.stage === run.stage && !group.cancelled);
+    const rows = groups.map(group => {
+      const rolled = run.acts.filter(act => act.group === group.id && act.kind === "roll").length;
+      const complete = group.result != null;
+      const status = complete ? (group.result ? "Success" : "Failure") : `${rolled} / ${group.members.length} rolled`;
+      return `<div class="sc-effect"><span><b>${group.epic ? (this.gmView ? esc(group.name) : "Epic roll") : `${esc(group.name)}'s group`}</b> <span class="sc-muted">${status}</span></span>
+        ${this.gmView && !complete && !run.result ? `<button type="button" data-sc="group-cancel" data-group="${esc(group.id)}">Cancel group roll</button>` : ""}</div>`;
+    }).join("");
+    return rows ? `<div class="sc-sec"><span class="sc-lbl">Group rolls</span>${rows}</div>` : "";
+  }
+
+  #approachCard(run, approach, index) {
+    const members = approachMembers(run, index);
+    const options = approachRollOptions(run, index, members);
+    const key = `${run.id}:${run.stage}:${approach.id}`;
+    const selected = this.approachChoices.get(key);
+    const choices = options.map(option => `<option value="${option}" ${option === selected ? "selected" : ""}>${esc(optionLabel(option))}</option>`).join("");
+    const actors = members.map(actor => {
+      const name = run.party.find(person => person.id === actor).name;
+      return `<button type="button" class="sc-chip" data-sc="approach-remove" data-i="${index}" data-actor="${esc(actor)}"
+        aria-label="Remove ${esc(name)} from this approach" ${this.epicInFlight ? "disabled" : ""}>${esc(name)} <i class="fa-solid fa-xmark" aria-hidden="true"></i></button>`;
+    }).join("");
+    return `<div class="sc-appr sc-approach" data-sc-approach-drop="${index}">
+      <b>${esc(approach.title || approach.options.map(optionLabel).join(" or "))}</b><span class="sc-dc">DC ${approach.dc}</span>
+      ${challengeJournalView(approach.text, { className: "sc-approach-journal" })}
+      <div class="sc-approach-controls">
+        <div class="sc-chips">${actors}</div>
+        <div class="sc-roll-choice">${members.length ? `<select data-sc-approach-choice="${esc(key)}" aria-label="Approach check" ${!options.length || this.epicInFlight ? "disabled" : ""}>
+          ${choices || '<option value="">No shared check available</option>'}</select>` : ""}
+          <button type="button" data-sc="approach-roll" data-i="${index}" ${!options.length || this.epicInFlight ? "disabled" : ""}>${this.epicInFlight === key ? "Epic roll open" : "Roll"}</button></div>
+      </div>
+    </div>`;
+  }
+
+  #newApproach(run) {
+    const stages = run.stages.slice(run.stage + 1).filter(stage => !isStageBypassed(run, stage));
+    const bypassField = (name, label) => `<fieldset class="sc-custom-bypass"><legend>${label}</legend>
+      ${stages.map(stage => `<label><input type="checkbox" name="${name}" value="${esc(stage.id)}"> ${esc(stage.title)}</label>`).join("")}</fieldset>`;
+    return RealmDialog.wait({
+      window: { title: "Something else" }, rejectClose: false,
+      content: `<div class="form-group"><label>Approach name</label><input name="title" required></div>
+        <div class="form-group"><label>Skill or check</label><select name="option">
+          ${ALL_OPTIONS.map(option => `<option value="${option}">${esc(optionLabel(option))}</option>`).join("")}</select></div>
+        <div class="form-group"><label>DC</label><input type="number" name="dc" min="1" max="40" value="15" required></div>
+        <div class="form-group"><label>Description</label><textarea name="text"></textarea></div>
+        ${stages.length ? `<fieldset><legend>Remove later stages from this run</legend>
+          ${bypassField("bypassOnSuccess", "On success")}${bypassField("bypassOnFailure", "On failure")}</fieldset>` : ""}`,
+      buttons: [
+        { action: "add", label: "Create approach", callback: (_event, button) => {
+          if (!button.form.reportValidity()) return null;
+          const form = new FormData(button.form);
+          return { ...Object.fromEntries(form), bypassOnSuccess: form.getAll("bypassOnSuccess"), bypassOnFailure: form.getAll("bypassOnFailure") };
+        } },
+        { action: "cancel", label: "Cancel", callback: () => null }
+      ]
+    });
+  }
+
+  async #rollApproach(run, approach, option) {
+    if (!this.gmView || run.result || this.epicInFlight) return;
+    const stage = run.stage, a = currentStage(run).approaches[approach], ids = approachMembers(run, approach);
+    if (!approachRollOptions(run, approach, ids).includes(option)) return;
+    const actors = ids.map(id => game.actors.get(id));
+    if (actors.some(actor => !actor?.uuid)) return ui.notifications.warn("KG Realms: an assigned actor is unavailable.");
+    if (pendingRolls(run).some(p => ids.includes(p.actor) && p.options.includes(option))) {
+      return ui.notifications.warn("KG Realms: finish or remove existing requests for this check first.");
+    }
+    this.epicInFlight = `${run.id}:${run.stage}:${a.id}`;
+    this.render();
+    const scene = this.scene, preview = this.previewRun;
+    const terms = Object.fromEntries(ids.map(actor => [actor, pendingTerms(run, { actor, dc: a.dc }, option)]));
+    try {
+      const outcome = await rollEpicApproach({
+        actors, option, dc: ids.length === 1 ? terms[ids[0]].dc : a.dc, terms, showDC: run.rules.showDC,
+        test: Boolean(preview)
+      });
+      if (!outcome || this.previewRun !== preview) return;
+      const recorded = await this.change(r => {
+        if (r.id !== run.id || r.stage !== stage || r.result || currentStage(r).approaches[approach]?.id !== a.id
+          || approachMembers(r, approach).join() !== ids.join()) return null;
+        return recordEpicApproach(r, approach, option, outcome.rows, outcome.success, outcome.leader);
+      }, scene);
+      if (!recorded) ui.notifications.warn("KG Realms: the challenge changed before this Epic Roll finished.");
+    } catch (error) {
+      console.error(`${ID} | Epic Roll:`, error);
+      ui.notifications.error(`KG Realms: ${error.message}`);
+    } finally {
+      this.epicInFlight = null;
+      this.render();
+    }
+  }
+
+  #approachDamage(run) {
+    const seen = new Set();
+    const rows = run.acts.filter(act => act.damageId).map(act => {
+      const damage = approachDamage(run, act.damageId);
+      if (!damage || run.approachDamagePosted?.[damage.key] || seen.has(damage.key)) return "";
+      seen.add(damage.key);
+      const stage = run.stages[act.stage];
+      return `<div class="sc-effect"><span><b>${esc(effectLine(damage.effect))}</b><br>
+        ${esc(stage.title)} / ${act.success ? "Success" : "Failure"} / ${esc(damage.party.map(({ name }) => name).join(", "))}</span>
+        <button type="button" data-sc="approach-damage" data-roll-id="${esc(act.damageId)}">${this.isPreview ? "Try damage card" : "Post damage card"}</button></div>`;
+    }).join("");
+    return rows ? `<div class="sc-sec"><span class="sc-lbl">Approach damage</span>${rows}</div>` : "";
+  }
+
+  #postApproachDamage(run, rollId) {
+    return this.change(async (current) => {
+      if (current.id !== run.id) return null;
+      const damage = approachDamage(current, rollId);
+      if (!damage || current.approachDamagePosted?.[damage.key]) return null;
+      const { formula, type } = damage.effect;
+      if (!/^[a-z0-9 .+*/()%-]+$/i.test(formula) || /[^a-z]/i.test(type) || !Roll.validate(formula)) {
+        ui.notifications.warn("KG Realms: invalid damage formula or type.");
+        return null;
+      }
+      if (!this.isPreview) {
+        const title = current.stages[damage.act.stage].title;
+        await postDamage(damage.effect, { ...current, party: damage.party }, title);
+      }
+      (current.approachDamagePosted ??= {})[damage.key] = true;
+      return true;
+    });
+  }
+
+  #criticalReference(stage) {
+    const notes = CRITICAL_GUIDANCE.map((rule) => criticalGuidance(stage, rule)).join("");
+    return notes ? `<details class="sc-critical-reference"><summary>Critical outcomes <small class="sc-muted">(GM only)</small></summary>${notes}</details>` : "";
+  }
+
+  #criticalResult(run, act, includeName = false) {
+    if (!this.gmView || act.kind !== "roll") return "";
+    const rule = CRITICAL_GUIDANCE.find(({ natural }) => natural === act.natural);
+    if (!rule) return "";
+    const title = `${includeName ? `${act.name}: ` : ""}${rule.label} (natural ${rule.natural})`;
+    return criticalGuidance(run.stages[act.stage], rule, title);
   }
 
   /**
@@ -394,25 +778,41 @@ export class ChallengeRun {
   /** The main party's members not yet in, as one row of chips, and where to drop anyone else. */
   #addable(run) {
     const list = this.#candidates(run);
-    const chips = list.map((p) => `<button type="button" data-sc="add" data-actor="${p.id}" class="sc-chip" title="Add ${esc(p.name)}"><span class="cs-face">${p.img ? `<img src="${esc(p.img)}" alt="">` : esc(String(p.name ?? "?").slice(0, 1))}</span><span>${esc(p.name)}</span><i class="fa-solid fa-plus"></i></button>`).join("");
+    const chips = list.map((p) => `<button type="button" data-sc="add" data-actor="${esc(p.id)}" draggable="true" data-sc-actor-drag="${esc(p.id)}" class="sc-chip" title="Click to add ${esc(p.name)}, or drag onto an approach"><span class="cs-face">${p.img ? `<img src="${esc(p.img)}" alt="">` : esc(String(p.name ?? "?").slice(0, 1))}</span><span>${esc(p.name)}</span><i class="fa-solid fa-plus"></i></button>`).join("");
     return `<div class="sc-sec sc-adds" data-sc-drop><span class="sc-lbl">Add from the party${list.length > 1 ? ` <button type="button" data-sc="add-all" class="sc-addall">Add all ${list.length}</button>` : ""}</span>
       ${chips ? `<div class="sc-chips">${chips}</div>` : ""}
       <p class="sc-drop"><i class="fa-solid fa-hand-holding"></i> ${list.length ? "Anyone else: drag" : run.party.length ? "Everyone in the party is in. Anyone else: drag" : "No party found on this scene. Drag"} an actor (or a group) from the Actors directory onto this panel.</p></div>`;
   }
 
-  /** An actor (or a group's members) dropped on the panel, by the GM: added to the challenge. */
+  /** A participant, sidebar actor, or sidebar Group dropped on the runner. */
   async #drop(event) {
-    let data;
-    try { data = JSON.parse(event.dataTransfer?.getData("text/plain") || "{}"); } catch { return; }
-    if (data?.type !== "Actor") return;
-    const actor = data.uuid ? await fromUuid(data.uuid) : game.actors.get(data.id);
+    const run = this.run, stage = run?.stage;
+    const target = event.target.closest?.("[data-sc-approach-drop]")?.dataset.scApproachDrop;
+    if (!run || (target != null && this.epicInFlight)) return;
+    const internal = event.dataTransfer?.getData(ACTOR_DRAG);
+    let actor = internal && game.actors.get(internal);
+    if (!actor) {
+      let data;
+      try { data = JSON.parse(event.dataTransfer?.getData("text/plain") || "{}"); } catch { return; }
+      if (data.type !== "Actor") return;
+      actor = data.uuid ? await fromUuid(data.uuid) : game.actors.get(data.id);
+    }
     if (!actor) return;
-    if (actor.pack) return ui.notifications.warn(`KG Realms: ${actor.name} is in a compendium. Import it into the world first.`);
+    if (actor.pack) return ui.notifications.warn(`KG Realms: import ${actor.name} into the world first.`);
     const people = actor.type === "group" ? groupMembers(actor) : [actor];
-    if (!people.length) return ui.notifications.warn(`KG Realms: ${actor.name} has nobody in it.`);
-    const list = people.map((a) => ({ id: a.id, name: a.name, img: a.img }));
-    const added = await this.change((r) => list.map((p) => addMember(r, p)).some(Boolean));
-    if (!added) ui.notifications.info(`KG Realms: ${people.length === 1 ? `${people[0].name} is` : "they are"} already taking part.`);
+    const list = people.filter(person => game.actors.get(person.id)).map(({ id, name, img }) => ({ id, name, img }));
+    if (!list.length) return;
+    const details = target === "else" ? await this.#newApproach(run) : null;
+    if (target === "else" && !details?.title?.trim()) return;
+    return this.change(r => {
+      if (r.id !== run.id || r.stage !== stage || r.result) return null;
+      const added = list.map(person => addMember(r, person)).some(Boolean);
+      if (target == null) return added;
+      const ids = list.map(person => person.id);
+      if (target === "else") return addRunApproach(r, details, ids);
+      const index = Number(target);
+      return setApproachMembers(r, index, [...approachMembers(r, index), ...ids]);
+    });
   }
 
   /**
@@ -421,31 +821,35 @@ export class ChallengeRun {
    */
   #rollButtons(run, p) {
     const actor = game.actors.get(p.actor), busy = this.busy.has(p.id) || this.rollingAll;
-    return p.options.map((o) => {
+    const picks = p.options.map((o) => {
       const used = run.rules.noRepeat && (run.used[p.actor] ?? []).includes(o);
-      return `<button type="button" data-sc="roll" data-pending="${p.id}" data-option="${o}" ${used || busy ? "disabled" : ""} class="${used ? "used" : ""}" title="${used ? `${esc(optionLabel(o))} is already used in this challenge` : `Roll ${esc(optionLabel(o))}`}">${esc(optionLabel(o))} <b>${signed(optionBonus(actor, o))}</b>${used ? " <small>used</small>" : ""}</button>`;
-    }).join("");
+      const terms = pendingTerms(run, p, o);
+      const modifier = terms.advantage ? " (advantage)" : terms.disadvantage ? " (disadvantage)" : "";
+      return { key: o, label: esc(optionLabel(o) + " " + signed(optionBonus(actor, o)) + modifier), used };
+    });
+    if (!picks.length) return "";
+    const firstAvailable = picks.find(pick => !pick.used);
+    const button = (label, option = "") => `<button type="button" data-sc="roll" data-pending="${p.id}" data-option="${option}" ${!firstAvailable || busy ? "disabled" : ""}>${label}</button>`;
+    if (picks.length === 1) return button(`Roll ${picks[0].label}${picks[0].used ? " (used)" : ""}`, picks[0].key);
+    const chosen = picks.find(pick => pick.key === this.rollChoices.get(p.id) && !pick.used) ?? firstAvailable;
+    return `<span class="sc-roll-choice"><select data-sc-roll-choice="${p.id}" aria-label="Skill or check" ${!chosen || busy ? "disabled" : ""}>
+      ${picks.map(pick => `<option value="${pick.key}" ${pick.used ? "disabled" : ""} ${pick === chosen ? "selected" : ""}>${pick.label}${pick.used ? " (used)" : ""}</option>`).join("")}
+      </select>${button("Roll")}</span>`;
+  }
+
+  #groupRole(run, pending) {
+    const group = run.groups?.find(group => group.id === pending.group);
+    return group ? `<small>${group.leader === pending.actor ? "Group leader" : "Group helper"}</small> ` : "";
   }
 
   /** A player's own character: the rolls the GM set up for them, and asking for a spell. */
   #picker(run, actor) {
     const boost = run.boosts?.[actor.id], showDC = run.rules.showDC, mine = pendingFor(run, actor.id);
     const boostNote = boost ? `<p class="sc-boost"><i class="fa-solid fa-wand-sparkles"></i> ${esc(boost.spell)}: your next roll is ${boost.adv ? "with advantage" : `at DC −${boost.dc}`}.</p>` : "";
-    const rows = mine.map((p) => `<div class="sc-pick"><span>${this.busy.has(p.id) ? "Rolling… " : ""}${showDC ? `<b class="sc-dc">DC ${pendingTerms(run, p).dc}</b>` : ""}</span><span class="sc-opts">${this.#rollButtons(run, p)}</span></div>`).join("");
+    const rows = mine.map((p) => `<div class="sc-pick"><span>${this.busy.has(p.id) ? "Rolling… " : ""}${this.#groupRole(run, p)}${showDC ? `<b class="sc-dc">DC ${pendingTerms(run, p).dc}</b>` : ""}</span><span class="sc-opts">${this.#rollButtons(run, p)}</span></div>`).join("");
     const acts = run.acts.filter((a) => a.stage === run.stage && a.actor === actor.id).map((a) => `<p class="sc-done">${esc(this.#actText(a, showDC))}</p>`).join("");
     const wait = mine.length ? "" : `<p class="sc-wait"><i class="fa-solid fa-hourglass-half"></i> ${run.requests?.[actor.id] ? `Waiting for the GM to rule on ${esc(run.requests[actor.id].spell)}.` : "Waiting for the GM to call for a roll."}</p>`;
-    const spell = canAct(run, actor.id).ok && !run.requests?.[actor.id] ? this.#spellAsk(run, actor, boost) : "";
-    return `<div class="sc-mine"><b class="sc-turn">${mine.length ? `Your move, ${esc(actor.name)}` : esc(actor.name)}</b>${boostNote}${acts}${rows}${wait}${spell}</div>`;
-  }
-
-  /** "Use a spell instead", and its form. The stage's spells are suggested to the GM only. */
-  #spellAsk(run, actor, boost) {
-    if (!run.rules.spells || boost) return "";
-    if (this.spellFor !== actor.id) return `<button type="button" data-sc="spell" data-actor="${actor.id}" class="sc-spellbtn"><i class="fa-solid fa-wand-sparkles"></i> Use a spell instead (the GM decides)</button>`;
-    const list = this.gmView ? currentStage(run).spells : [];
-    return `<div class="sc-spellform" data-sc-spellform="${actor.id}"><label><span class="sc-lbl">Spell</span><input name="spell" ${list.length ? `list="sc-spells-${actor.id}"` : ""} placeholder="Which spell">${list.length ? `<datalist id="sc-spells-${actor.id}">${list.map((s) => `<option value="${esc(s)}"></option>`).join("")}</datalist>` : ""}</label>
-          <label><span class="sc-lbl">How it helps</span><input name="text" placeholder="What you do with it"></label>
-          <span class="sc-row"><button type="button" data-sc="send-spell" data-actor="${actor.id}" class="primary">Ask the GM</button><button type="button" data-sc="spell-cancel">Cancel</button></span></div>`;
+    return `<div class="sc-mine"><b class="sc-turn">${mine.length ? `Your move, ${esc(actor.name)}` : esc(actor.name)}</b>${boostNote}${acts}${rows}${wait}</div>`;
   }
 
   #mine(run) {
@@ -458,19 +862,6 @@ export class ChallengeRun {
 
   /** The character whose player the GM is looking as, in a test's players' view: the one picked, else the first. */
   #viewedAs(run) { return run.party.find((p) => p.id === this.viewAs) ?? run.party[0] ?? null; }
-
-  /** The Something else form on a character's row: decide it (Success or Failure), or set up a roll; a note either way. */
-  #elseForm(run, p) {
-    const f = this.elseForm ?? { mode: "auto", option: "", dc: "15", note: "" }, roll = f.mode === "roll";
-    const tab = (mode, label) => `<button type="button" data-sc="else-mode" data-mode="${mode}" class="${f.mode === mode ? "on" : ""}" aria-pressed="${f.mode === mode}">${label}</button>`;
-    const pick = roll ? `<label class="sc-else-field"><span class="sc-lbl">Skill or check</span><select name="option"><option value="">Choose…</option>${ALL_OPTIONS.map((o) => `<option value="${o}" ${f.option === o ? "selected" : ""}>${esc(optionLabel(o))}</option>`).join("")}</select></label>
-        <label class="sc-else-field dc"><span class="sc-lbl">DC</span><input name="dc" type="number" min="1" max="40" value="${esc(f.dc)}"></label>` : "";
-    const go = roll ? `<button type="button" data-sc="else-roll" data-actor="${p.id}" class="primary">Set up the roll</button>`
-      : `<button type="button" data-sc="else-ok" data-actor="${p.id}" data-ok="1" class="primary">Success</button><button type="button" data-sc="else-ok" data-actor="${p.id}" data-ok="0">Failure</button>`;
-    return `<div class="sc-else" data-sc-keep data-sc-else="${p.id}"><span class="sc-else-tabs" role="group" aria-label="Something else">${tab("auto", "Automatic")}${tab("roll", "Roll")}</span>${pick}
-      <input name="note" maxlength="300" value="${esc(f.note)}" placeholder="${roll ? "What they're trying (for you, not shown to players)" : "What they did (shown on the card)"}">
-      <span class="sc-else-btns">${go}<button type="button" data-sc="else-cancel">Cancel</button></span></div>`;
-  }
 
   #actText(a, showDC) {
     if (a.kind === "spell") return `${a.note}: automatic success`;
@@ -485,59 +876,51 @@ export class ChallengeRun {
    * taking them out. The GM drops a card on the row to set up a roll. Players see only what was done.
    */
   #person(run, p, acted) {
-    const gm = this.gmView, actor = game.actors.get(p.id), req = run.requests?.[p.id];
+    const gm = this.gmView, req = run.requests?.[p.id];
     const acts = run.acts.filter((a) => a.stage === run.stage && a.actor === p.id), mine = pendingFor(run, p.id);
     const used = (run.used[p.id] ?? []).map(optionLabel).join(", ");
     const face = p.img ? `<img src="${esc(p.img)}" alt="">` : esc(p.name.slice(0, 1));
-    const done = acts.map((a) => `<span class="sc-roll ${a.success === true ? "ok" : a.success === false ? "no" : ""}">${esc(this.#actText(a, gm || run.rules.showDC))}</span>${gm && a.kind === "skip" ? `<button type="button" data-sc="unskip" data-actor="${p.id}" title="Take back the skip: they can act this stage">Undo skip</button>` : ""}`).join("");
+    const modifierNote = (act) => {
+      const effect = approachEffect(run, act);
+      if (!gm || !["advantage", "disadvantage"].includes(effect?.kind)) return "";
+      const options = approachEffectOptions(effect);
+      const subject = options.length ? options.map(optionLabel).join(", ") : "all checks";
+      return `<span class="sc-muted">${effect.kind === "advantage" ? "Advantage" : "Disadvantage"} on ${esc(subject)} next stage</span>`;
+    };
+    const done = acts.map((a) => `<span class="sc-roll ${a.success === true ? "ok" : a.success === false ? "no" : ""}">${esc(this.#actText(a, gm || run.rules.showDC))}</span>${this.#criticalResult(run, a)}${modifierNote(a)}${gm && a.kind === "skip" ? `<button type="button" data-sc="unskip" data-actor="${p.id}" title="Take back the skip: they can act this stage">Undo skip</button>` : ""}`).join("");
     let lines = "";
     if (gm) {
       const stage = currentStage(run);
       lines += mine.map((x) => {
         const what = x.approach != null ? stage.approaches[x.approach]?.options.map(optionLabel).join(" or ") ?? "Roll" : `Something else${x.text ? `: ${x.text}` : ""}`;
-        return `<div class="sc-set"><span class="sc-set-what" title="${esc(x.approach != null ? stage.approaches[x.approach]?.text ?? "" : x.text)}"><i class="fa-solid fa-dice-d20"></i> ${esc(what)} <b class="sc-dc">DC ${pendingTerms(run, x).dc}</b>${this.busy.has(x.id) ? ` <span class="sc-muted">rolling…</span>` : ""}</span>
-          <span class="sc-opts">${this.#rollButtons(run, x)}</span><button type="button" data-sc="unset" data-pending="${x.id}" class="sc-unset" title="Take this roll off" aria-label="Take this roll off"><i class="fa-solid fa-xmark"></i></button></div>`;
+        return `<div class="sc-set"><span class="sc-set-what" title="${esc(x.approach != null ? "" : x.text)}"><i class="fa-solid fa-dice-d20"></i> ${esc(what)} ${this.#groupRole(run, x)}<b class="sc-dc">DC ${pendingTerms(run, x).dc}</b>${this.busy.has(x.id) ? ` <span class="sc-muted">rolling…</span>` : ""}</span>
+          <span class="sc-opts">${this.#rollButtons(run, x)}</span><button type="button" data-sc="unset" data-pending="${x.id}" class="sc-unset" title="${x.group ? "Cancel group roll" : "Take this roll off"}" aria-label="${x.group ? "Cancel group roll" : "Take this roll off"}"><i class="fa-solid fa-xmark"></i></button></div>`;
       }).join("");
       if (req) lines += `<div class="sc-set"><span class="sc-ask"><b>Asks for ${esc(req.spell)}</b>${req.text ? `<small>“${esc(req.text)}”</small>` : ""}</span>
         <span class="sc-opts"><button type="button" data-sc="rule" data-actor="${p.id}" data-d="allow" class="primary">Allow: ${{ auto: "success", dc2: "DC −2", adv: "advantage" }[currentStage(run).spellEffect]}</button>
         ${currentStage(run).spellEffect !== "dc2" ? `<button type="button" data-sc="rule" data-actor="${p.id}" data-d="dc2">DC −2</button>` : ""}
         <button type="button" data-sc="rule" data-actor="${p.id}" data-d="deny">Not enough</button></span></div>`;
-      if (this.elseFor === p.id) lines += this.#elseForm(run, p);
     }
     let state = done;
-    if (!done && !mine.length && !req) state = gm ? `<span class="sc-muted sc-hint">${actor && playersOf(actor).length ? "Drop a card here" : "No player online: drop a card, roll it here"}</span>` : "";
+    if (!done && !mine.length && !req) state = gm ? `<span class="sc-muted sc-hint">Drag onto an approach</span>` : "";
     if (!gm && !done && mine.length) state = `<span class="sc-muted">Has a roll to make</span>`;
     if (!gm && !done && req) state = `<span class="sc-muted">Asked for a spell</span>`;
     const skip = gm && !acts.length && !mine.length ? `<button type="button" data-sc="skip" data-actor="${p.id}" class="sc-skip" title="Nothing from them this stage">Skip</button>` : "";
     const remove = gm ? `<button type="button" data-sc="remove" data-actor="${p.id}" class="sc-remove" title="Take ${esc(p.name)} out of the challenge: what they already did still counts" aria-label="Remove ${esc(p.name)}"><i class="fa-solid fa-xmark"></i></button>` : "";
-    const assign = gm ? `<div class="sc-lines"><label class="sc-assign" data-sc-keep><span>Approach</span><select data-sc-approach aria-label="Approach for ${esc(p.name)}">
-      ${currentStage(run).approaches.map((approach, index) => `<option value="${index}">${esc(approach.options.map(optionLabel).join(" or "))} (DC ${approach.dc})</option>`).join("")}
-      <option value="else">Something else</option></select><button type="button" data-sc="assign" data-actor="${p.id}">Assign</button></label></div>` : "";
-    return `<div class="sc-person ${acted.has(p.id) ? "acted" : ""}" ${gm ? `data-sc-person="${p.id}"` : ""}><span class="cs-face">${face}</span><span class="sc-who"><b>${esc(p.name)}</b><small>${used ? `Used: ${esc(used)}` : "Nothing used yet"}</small></span><span class="sc-state">${state}${skip}${remove}</span>${lines ? `<div class="sc-lines">${lines}</div>` : ""}${assign}</div>`;
-  }
-
-  /** A card dropped on a character: an approach set up for them, or the Something else form opened on their row. */
-  #dropCard(card, actorId) {
-    const run = this.run;
-    if (!run || !actorId || !run.party.some((p) => p.id === actorId)) return;
-    if (card === "else") {
-      this.elseFor = actorId; this.elseForm = { mode: "auto", option: "", dc: "15", note: "" };
-      this.render();
-      return this.el?.querySelector(`[data-sc-else="${actorId}"] [name=note]`)?.focus();
-    }
-    const j = Number(card);
-    if (!Number.isInteger(j)) return;
-    return this.change((r) => assignRoll(r, actorId, { approach: j }));
+    return `<div class="sc-person ${acted.has(p.id) ? "acted" : ""}">
+      <span class="cs-face" ${gm ? `draggable="true" data-sc-actor-drag="${esc(p.id)}"` : ""}>${face}</span><span class="sc-who" ${gm ? `draggable="true" data-sc-actor-drag="${esc(p.id)}" title="Drag ${esc(p.name)} onto an approach"` : ""}>
+        <b>${esc(p.name)}</b><small>${used ? `Used: ${esc(used)}` : "Nothing used yet"}</small>
+      </span><span class="sc-state">${state}${skip}${remove}</span>${lines ? `<div class="sc-lines">${lines}</div>` : ""}</div>`;
   }
 
   #gmBar(run) {
-    const last = run.stage >= run.stages.length - 1, waiting = stillToAct(run).length, set = pendingRolls(run).length;
-    const blocked = !canAdvance(run);
+    const destination = stageDestination(run), waiting = stillToAct(run).length, set = pendingRolls(run).length;
+    const blocked = Boolean(this.epicInFlight) || !canAdvance(run);
     const state = !run.party.length ? "Nobody is taking part." : `${everyoneActed(run) ? "Everyone has acted this stage." : `${waiting} still to act${blocked ? ": everyone must act first" : ""}.`}${set ? ` ${set} roll${set === 1 ? "" : "s"} set up, not rolled.` : ""}`;
     const rollAll = set ? `<button type="button" data-sc="roll-all" class="sc-rollall" ${this.rollingAll ? "disabled" : ""} title="Roll every set-up roll now, each with the character's best skill on it, no dialogs"><i class="fa-solid fa-dice"></i> ${this.rollingAll ? "Rolling…" : `Roll all ${set}`}</button>` : "";
     return `<div class="sc-gmbar"><span class="sc-muted grow">${state}</span>${rollAll}
       <details><summary>More actions</summary><button type="button" data-sc="end-early">End early</button></details>
-      <button type="button" data-sc="next" class="primary" ${blocked ? "disabled" : ""}>${last ? "Finish" : "Next stage"}</button></div>`;
+      <button type="button" data-sc="next" class="primary" ${blocked ? "disabled" : ""}>${destination === null ? "Finish" : "Next stage"}</button></div>`;
   }
 
   #outcome(run) {
@@ -555,7 +938,9 @@ export class ChallengeRun {
       return `<div class="sc-effect ${done ? "done" : ""}"><span><b>${esc(effectLine(e))}</b></span>${action}</div>`;
     }).join("");
     return `<div class="sc-result ${run.result}"><b>${esc(RESULTS[run.result])}</b>${this.#tracks(run, true)}<small>${run.succ} success${run.succ === 1 ? "" : "es"}, ${run.fail} failure${run.fail === 1 ? "" : "s"}</small></div>
-      ${gm && o.text ? `<p class="sc-read big">${esc(o.text)}</p>` : ""}
+      ${run.acts.filter((act) => act.stage === run.stage).map((act) => this.#criticalResult(run, act, true)).join("")}
+      ${this.#groupResults(run)}
+      ${gm ? challengeJournalView(o.text, { className: "sc-read big" }) + this.#approachDamage(run) : ""}
       ${gm && effects ? `<div class="sc-sec"><span class="sc-lbl">${run.result === "fail" ? "Consequences" : "Rewards"}</span>${effects}</div>` : ""}
       <div class="sc-sec"><span class="sc-lbl">Who did what</span><span class="sc-muted">${who}</span></div>
       ${gm && !test ? `<div class="sc-gmbar"><span class="sc-muted grow">Players see the result until you close it.</span><button type="button" data-sc="summary">Post to chat</button><button type="button" data-sc="apply-all" class="primary">Apply the rest and close</button></div>` : ""}
@@ -587,40 +972,35 @@ export class ChallengeRun {
     if (!run) return;
     switch (b.dataset.sc) {
       case "min": this.min = !this.min; return this.render();
-      case "roll": return this.#rollPending(b.dataset.pending, b.dataset.option);
-      case "spell": this.spellFor = a; this.render(); return this.el.querySelector(`[data-sc-spellform="${a}"] [name=spell]`)?.focus();
-      case "spell-cancel": this.spellFor = null; document.activeElement?.blur?.(); return this.render();
-      case "send-spell": return this.#askSpell(a);
+      case "roll": {
+        const option = b.dataset.option || b.closest(".sc-roll-choice")?.querySelector("select")?.value;
+        return this.#rollPending(b.dataset.pending, option);
+      }
       case "close": {
         if (this.isPreview) return this.end();
-        const ok = await foundry.applications.api.DialogV2.confirm({ window: { title: "Close the skill challenge" }, content: `<p>Close <b>${esc(run.name)}</b> for everyone? ${run.result ? "Effects not yet applied are left unapplied." : "It hasn't finished: nothing from its outcomes is applied."}</p>` });
+        const ok = await foundry.applications.api.DialogV2.confirm({ window: { title: "Close the skill challenge" }, content: `<p>Close <b>${esc(run.name)}</b> for everyone?${run.tracker ? "" : run.result ? " Effects not yet applied are left unapplied." : " It hasn't finished: nothing from its outcomes is applied."}</p>` });
         return ok ? this.end() : null;
       }
     }
     if (!game.user.isGM) return;
     switch (b.dataset.sc) {
-      case "assign": {
-        if (!this.gmView || run.result) return;
-        const card = b.closest(".sc-person")?.querySelector("[data-sc-approach]")?.value;
-        if (card != null) return this.#dropCard(card, a);
-        return;
+      case "tracker-prev":
+      case "tracker-next": return this.change(r => r.id === run.id && r.stage === run.stage && moveTracker(r, b.dataset.sc === "tracker-next" ? 1 : -1));
+      case "tracker-succ":
+      case "tracker-fail": return this.change(r => r.id === run.id && r.stage === run.stage && markTracker(r, b.dataset.sc === "tracker-succ" ? "succ" : "fail"));
+      case "group-cancel": return this.change(r => cancelGroupRoll(r, b.dataset.group));
+      case "approach-remove": {
+        const index = Number(b.dataset.i);
+        return this.change(r => r.id === run.id && r.stage === run.stage && !this.epicInFlight
+          && setApproachMembers(r, index, approachMembers(r, index).filter(actor => actor !== a)));
+      }
+      case "approach-roll": {
+        const option = b.closest(".sc-approach")?.querySelector("[data-sc-approach-choice]")?.value;
+        return this.#rollApproach(run, Number(b.dataset.i), option);
       }
       case "view-as": this.asPlayer = !this.asPlayer; this.#resetLocal(); return this.render();
       case "unset": return this.change((r) => unassignRoll(r, b.dataset.pending));
       case "roll-all": return this.#rollAll();
-      case "else-mode": if (this.elseForm) this.elseForm.mode = b.dataset.mode; return this.render();
-      case "else-cancel": this.elseFor = null; this.elseForm = null; document.activeElement?.blur?.(); return this.render();
-      case "else-ok": {
-        const note = this.elseForm?.note?.trim() ?? "";
-        this.elseFor = null; this.elseForm = null; document.activeElement?.blur?.();
-        return this.change((r) => gmRule(r, a, b.dataset.ok === "1", note));
-      }
-      case "else-roll": {
-        const f = this.elseForm ?? {};
-        if (!f.option) return ui.notifications.warn("KG Realms: choose the skill or check first.");
-        this.elseFor = null; this.elseForm = null; document.activeElement?.blur?.();
-        return this.change((r) => assignRoll(r, a, { options: [f.option], dc: Number(f.dc), text: (f.note ?? "").trim() }));
-      }
       case "add": {
         const p = this.#candidates(run).find((x) => x.id === a);
         return p ? this.change((r) => addMember(r, p)) : null;
@@ -630,7 +1010,6 @@ export class ChallengeRun {
         return this.change((r) => list.map((p) => addMember(r, p)).some(Boolean));
       }
       case "remove": {
-        if (this.elseFor === a) { this.elseFor = null; this.elseForm = null; }
         return this.change((r) => removeMember(r, a));
       }
       case "unskip": return this.change((r) => unskipActor(r, a));
@@ -642,18 +1021,20 @@ export class ChallengeRun {
         return this.change((r) => gmMark(r, b.dataset.ok === "1", note));
       }
       case "next": {
+        if (this.epicInFlight) return;
         const set = pendingRolls(run).length;
         if (set) {
           const ok = await foundry.applications.api.DialogV2.confirm({ window: { title: "Move on" }, content: `<p>${set} roll${set === 1 ? " is" : "s are"} set up and not rolled. Move on anyway? ${set === 1 ? "It is" : "They are"} dropped.</p>` });
           if (!ok) return null;
         }
-        this.elseFor = null; this.elseForm = null;
-        return this.change((r) => nextStage(r) && true);
+        return this.change((r) => r.id === run.id && r.stage === run.stage && canAdvance(r) && nextStage(r));
       }
       case "end-early": {
+        if (this.epicInFlight) return;
         const ok = await foundry.applications.api.DialogV2.confirm({ window: { title: "End the challenge early" }, content: `<p>End it now with ${run.succ} successes and ${run.fail} failures? The outcome follows from those.</p>` });
-        return ok ? this.change((r) => endEarly(r) && true) : null;
+        return ok ? this.change((r) => r.id === run.id && r.stage === run.stage && !r.result && endEarly(r)) : null;
       }
+      case "approach-damage": return this.#postApproachDamage(run, b.dataset.rollId);
       case "apply": return this.#apply(run, Number(b.dataset.i));
       case "summary": return this.isPreview ? null : postSummary(run);
       case "apply-all": {

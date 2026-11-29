@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { exportChallenge, importChallenge, exportFileName, challengeLinks, gmOverride, addMember, removeMember, unskipActor, stillToAct, everyoneActed, assignRoll, unassignRoll, pendingRolls, pendingFor, pendingTerms, rollPending, gmRule } from "../scripts/challenge/model.mjs";
-import { normalizeChallenge, challengeProblems, startRun, canAct, recordRoll, requestSpell, ruleSpell, gmMark, skipActor, canAdvance, nextStage, endEarly, endingFor, rollTerms, contributions, actedIn } from "../scripts/challenge/model.mjs";
+import { normalizeChallenge, challengeProblems, stageOutcome, stageDestination, approachDamage, startTracker, markTracker, moveTracker, assignGroupRoll, addRunApproach, approachMembers, approachRollOptions, setApproachMembers, recordEpicApproach, startRun, canAct, recordRoll, requestSpell, ruleSpell, gmMark, skipActor, canAdvance, nextStage, endEarly, endingFor, rollTerms, contributions, actedIn } from "../scripts/challenge/model.mjs";
 
 const party = [{ id: "a", name: "Ash" }, { id: "b", name: "Bree" }, { id: "c", name: "Cole" }];
 const challenge = (over = {}) => normalizeChallenge({
@@ -293,4 +293,231 @@ test("the GM's ruling counts even after the character has acted this stage", () 
   assert.equal(gmRule(r, "a", false, "Slips on the scree").success, false);
   assert.deepEqual([r.succ, r.fail], [1, 1]);
   assert.equal(gmRule(r, "zz", true), null);
+});
+
+test("critical guidance round-trips independently for each stage and defaults to blank", () => {
+  const source = challenge({ stages: [
+    { title: "Bridge", criticalSuccess: "Secure a handline." },
+    { title: "Ledge", criticalFailure: "Slide back to the anchor." },
+    { title: "Old stage" }
+  ] });
+  const restored = importChallenge(JSON.stringify(exportChallenge(source))).challenge;
+  assert.deepEqual(restored.stages.map(({ criticalSuccess, criticalFailure }) => [criticalSuccess, criticalFailure]), [
+    ["Secure a handline.", ""],
+    ["", "Slide back to the anchor."],
+    ["", ""]
+  ]);
+  assert.equal(startRun(restored, party).stages[1].criticalFailure, "Slide back to the anchor.");
+});
+
+test("pending rolls record the natural critical face separately from DC scoring", () => {
+  const r = run({ rules: { noRepeat: false } });
+  for (const [natural, total, recorded, success] of [
+    [20, 15, 20, false],
+    [1, 16, 1, true],
+    [12, 20, undefined, true],
+    [undefined, 1, undefined, false]
+  ]) {
+    const pending = assignRoll(r, "a", { approach: 0 });
+    const act = rollPending(r, pending.id, { option: "skill:nat", total, natural });
+    assert.equal(act.natural, recorded);
+    assert.equal(act.success, success);
+  }
+  assert.equal(r.succ, 2);
+  assert.equal(r.fail, 2);
+});
+
+test("stage banners use the completed stage's marks and duration", () => {
+  const r = run({ stages: [{}, { seconds: 12 }, { seconds: 0 }] });
+  gmMark(r, true);
+  assert.deepEqual(stageOutcome(r, 0), { result: "full", successes: 1, failures: 0, seconds: 6 });
+  nextStage(r);
+  gmMark(r, false);
+  gmMark(r, true);
+  skipActor(r, "a");
+  assert.deepEqual(stageOutcome(r, 1), { result: "partial", successes: 1, failures: 1, seconds: 12 });
+  nextStage(r);
+  gmMark(r, false);
+  assert.deepEqual(stageOutcome(r, 2), { result: "fail", successes: 0, failures: 1, seconds: 0 });
+});
+
+test("stage branches route independently and carry modifiers across bypassed stages", () => {
+  const stages = [
+    { id: "start", branches: { full: "upper", fail: "lower", partial: "finish" },
+      approaches: [{ options: ["skill:nat"], dc: 15, onFailure: { kind: "disadvantage", option: "skill:ath" } }] },
+    { id: "upper", branches: { full: "start" } },
+    { id: "lower", approaches: [{ options: ["skill:ath", "skill:acr"], dc: 15 }] }
+  ];
+  const failed = run({ stages });
+  let pending = assignRoll(failed, "a", { approach: 0 });
+  rollPending(failed, pending.id, { option: "skill:nat", total: 10 });
+  assert.equal(stageDestination(failed), 2);
+  nextStage(failed);
+  assert.deepEqual(failed.stageHistory, [0]);
+  pending = assignRoll(failed, "a", { approach: 0 });
+  assert.equal(pendingTerms(failed, pending, "skill:ath").disadvantage, true);
+  assert.equal(pendingTerms(failed, pending, "skill:acr").disadvantage, undefined);
+  assert.deepEqual(failed.stages[1].branches, {});
+
+  const succeeded = run({ stages });
+  gmMark(succeeded, true);
+  assert.equal(stageDestination(succeeded), 1);
+  gmMark(succeeded, false);
+  assert.equal(stageDestination(succeeded), null);
+});
+
+test("a group of three adds one group failure and keeps separate damage targets", () => {
+  const r = run({ stages: [{ approaches: [{ options: ["skill:nat"], dc: 15,
+    onFailure: { kind: "damage", target: "roller", formula: "2d6", type: "cold" } }] }] });
+  const group = assignGroupRoll(r, 0, "a", ["b", "c"]);
+  assert.equal(group.leader, "a");
+  const [a, b, c] = pendingRolls(r);
+  rollPending(r, a.id, { option: "skill:nat", total: 20 });
+  rollPending(r, b.id, { option: "skill:nat", total: 12 });
+  assert.equal(r.fail, 0);
+  rollPending(r, c.id, { option: "skill:nat", total: 8 });
+  assert.equal(r.succ, 0);
+  assert.equal(r.fail, 1);
+  assert.equal(group.result, false);
+  assert.deepEqual(stageOutcome(r, 0), { result: "fail", successes: 0, failures: 1, seconds: 6 });
+  assert.deepEqual(approachDamage(r, b.id).party, [{ id: "b", name: "Bree" }]);
+  assert.deepEqual(approachDamage(r, c.id).party, [{ id: "c", name: "Cole" }]);
+});
+
+test("the leader breaks group ties and cancelling a pending group adds no mark", () => {
+  const r = run();
+  const first = assignGroupRoll(r, 0, "a", ["b"]);
+  const [leader, helper] = pendingRolls(r);
+  rollPending(r, helper.id, { option: "skill:nat", total: 3 });
+  rollPending(r, leader.id, { option: "skill:nat", total: 19 });
+  assert.equal(first.result, true);
+  assert.equal(r.succ, 1);
+  assert.equal(r.fail, 0);
+
+  const second = assignGroupRoll(r, 1, "b", ["c"]);
+  const [done, cancelled] = pendingRolls(r);
+  rollPending(r, done.id, { option: "skill:sur", total: 9 });
+  assert.equal(unassignRoll(r, cancelled.id), true);
+  assert.equal(second.cancelled, true);
+  assert.equal(r.fail, 0);
+  assert.equal(stageOutcome(r, 0).result, "full");
+});
+
+test("an explicit stage route can continue past a challenge goal", () => {
+  const r = run({ goal: { succ: 1, fail: 1, partial: 0 }, stages: [
+    { id: "start", branches: { fail: "recovery" } }, { id: "recovery" }
+  ] });
+  gmMark(r, false);
+  assert.equal(r.result, null);
+  assert.equal(stageDestination(r), 1);
+  nextStage(r);
+  assert.equal(r.stage, 1);
+});
+
+test("live approaches can be reused and record the Flash outcome once", () => {
+  const r = run();
+  assert.equal(addRunApproach(r, { title: "Secure a handline", option: "skill:ath", dc: 16 }, ["a"]), true);
+  const index = r.stages[0].approaches.length - 1;
+  assert.deepEqual(approachMembers(r, index), ["a"]);
+  setApproachMembers(r, index, [...approachMembers(r, index), "b", "c", "c"]);
+  assert.deepEqual(approachRollOptions(r, index, approachMembers(r, index)), ["skill:ath"]);
+  const rows = [
+    { actor: "a", total: 26, natural: 20 },
+    { actor: "b", total: 10 },
+    { actor: "c", total: 11 }
+  ];
+  assert.equal(recordEpicApproach(r, index, "skill:ath", rows.slice(1), true, "a"), false);
+  assert.equal(r.acts.length, 0);
+  assert.equal(recordEpicApproach(r, index, "skill:ath", rows, true, "a").result, true);
+  assert.equal(r.succ, 1);
+  assert.equal(r.fail, 0);
+  assert.equal(r.acts[0].natural, 20);
+  assert.deepEqual(stageOutcome(r, 0), { result: "full", successes: 1, failures: 0, seconds: 6 });
+  assert.deepEqual(approachMembers(r, index), []);
+  assert.equal(recordEpicApproach(r, index, "skill:ath", rows, true, "a"), false);
+  assert.equal(addRunApproach(r, { title: "Find a path", option: "skill:sur", dc: 12 }, ["b"]), true);
+  nextStage(r);
+  assert.deepEqual(r.approachMembers, {});
+});
+
+test("shoring up a slope removes the collapse stage even when the branch points at it", () => {
+  const stages = [
+    { id: "rescue", branches: { full: "collapse" }, approaches: [
+      { options: ["skill:ath"], dc: 14, onSuccess: { bypassStages: ["collapse", "rescue", "missing"] } }
+    ] },
+    { id: "collapse" }, { id: "escape" }
+  ];
+  const secured = run({ stages });
+  assert.deepEqual(secured.stages[0].approaches[0].onSuccess.bypassStages, ["collapse"]);
+  const check = assignRoll(secured, "a", { approach: 0 });
+  rollPending(secured, check.id, { option: "skill:ath", total: 16 });
+  assert.deepEqual(secured.bypassedStages, ["collapse"]);
+  assert.equal(stageDestination(secured), 2);
+  nextStage(secured);
+  assert.equal(secured.stage, 2);
+  assert.deepEqual(secured.stageHistory, [0]);
+
+  const unsecured = run({ stages });
+  const missed = assignRoll(unsecured, "a", { approach: 0 });
+  rollPending(unsecured, missed.id, { option: "skill:ath", total: 12 });
+  assert.equal(stageDestination(unsecured), 1);
+});
+
+test("a custom approach removes stages based on the one Flash result", () => {
+  const r = run({ stages: [{ id: "rescue" }, { id: "collapse" }, { id: "escape" }] });
+  addRunApproach(r, { title: "Brace the slope", option: "skill:ath", dc: 15, bypassOnSuccess: ["collapse"] }, ["a", "b"]);
+  recordEpicApproach(r, 0, "skill:ath", [{ actor: "a", total: 10 }, { actor: "b", total: 14 }], true, "a");
+  assert.deepEqual(r.bypassedStages, ["collapse"]);
+  assert.equal(stageDestination(r), 2);
+});
+
+test("approach modifiers can target several checks and preserve older single-check settings", () => {
+  const stages = [
+    { approaches: [{ options: ["skill:nat"], onFailure: { kind: "disadvantage", options: ["skill:ath", "check:str"] } }] },
+    { approaches: [{ options: ["skill:ath", "check:str", "skill:acr"] }] }
+  ];
+  const r = run({ stages });
+  const roll = assignRoll(r, "a", { approach: 0 });
+  rollPending(r, roll.id, { option: "skill:nat", total: 10 });
+  nextStage(r);
+  const pending = assignRoll(r, "a", { approach: 0 });
+  assert.equal(pendingTerms(r, pending, "skill:ath").disadvantage, true);
+  assert.equal(pendingTerms(r, pending, "check:str").disadvantage, true);
+  assert.equal(pendingTerms(r, pending, "skill:acr").disadvantage, undefined);
+  stages[0].approaches[0].onFailure = { kind: "disadvantage", option: "skill:ath" };
+  assert.deepEqual(run({ stages }).stages[0].approaches[0].onFailure.options, ["skill:ath"]);
+});
+
+test("specific damage actors round-trip with their compendium UUID", () => {
+  const actor = { uuid: "Compendium.example.actors.Actor.abc", name: "Trapped Treant" };
+  const damage = { kind: "damage", target: "actor", actor };
+  const r = run({
+    stages: [{ approaches: [{ options: ["skill:nat"], onFailure: damage }] }],
+    outcomes: { fail: { effects: [damage] } }
+  });
+  const pending = assignRoll(r, "a", { approach: 0 });
+  rollPending(r, pending.id, { option: "skill:nat", total: 10 });
+  assert.deepEqual(approachDamage(r, pending.id).party, [actor]);
+  assert.deepEqual(r.outcomes.fail.effects[0].actor, actor);
+});
+
+test("journal tracker creates stages on demand, retains totals, and charges time only once", () => {
+  const r = startTracker({ name: "Rockslide", goal: { succ: 9, fail: 5 } }, { runId: "tracker" });
+  assert.equal(r.stages, undefined);
+  assert.equal(r.outcomes, undefined);
+  assert.equal(moveTracker(r, -1), false);
+  markTracker(r, "succ");
+  markTracker(r, "fail");
+  assert.equal(moveTracker(r, 1, 100), true);
+  assert.deepEqual(r.stageTransition, { stage: 0, at: 100, result: "partial", seconds: 6 });
+  markTracker(r, "succ");
+  moveTracker(r, -1);
+  assert.equal(r.stageTransition, null);
+  assert.deepEqual(r.tracker[r.stage], { succ: 1, fail: 1 });
+  assert.equal(r.succ, 2);
+  moveTracker(r, 1, 200);
+  assert.equal(r.stageTransition.seconds, 0);
+  assert.deepEqual(r.tracker[r.stage], { succ: 1, fail: 0 });
+  moveTracker(r, 1, 300);
+  assert.equal(r.stageTransition.seconds, 6);
 });

@@ -219,25 +219,28 @@ export function assetDrag(e) {
  * Resolves with the text on Done, or null if closed without it. One window per field.
  */
 const textWindows = new Map();
-function textWindow({ id, title, value, hint, getPlaces }) {
+export function textWindow({ id, title, value, hint, getPlaces, journalEditor }) {
   const open = textWindows.get(id);
   if (open?.rendered) { open.bringToFront?.(); return open.promise; }
   const { ApplicationV2 } = foundry.applications.api;
   class TextWindow extends ApplicationV2 {
-    static DEFAULT_OPTIONS = { tag: "div", classes: ["kgr-ui", "kgr-text-window"], window: { icon: "fa-solid fa-pen-nib", resizable: true }, position: { width: 860, height: 720 } };
+    static DEFAULT_OPTIONS = { tag: "div", classes: ["kgr-ui", "kgr-text-window", ...(journalEditor ? ["kgstyles", "kgr-challenge-journal-editor"] : [])], window: { icon: "fa-solid fa-pen-nib", resizable: true }, position: { width: 860, height: 720 } };
     get title() { return title; }
     async _renderHTML() {
       const editor = customElements.get("prose-mirror") ? `<prose-mirror name="text" value="${esc(value)}"></prose-mirror>` : `<textarea name="text">${esc(value)}</textarea>`;
-      return `<div class="kgt-links"><button type="button" data-act="place-picker" aria-expanded="false"><i class="fa-solid fa-link"></i> Insert place link</button><span class="hint">Links open another place's card.</span>
-        <div class="kgt-place-picker" hidden><div class="kgt-place-search"><input type="search" aria-label="Find a place to link" placeholder="Find a place, e.g. Iron Flagon Inn" autocomplete="off"><button type="button" data-act="close-picker" aria-label="Close place search"><i class="fa-solid fa-xmark"></i></button></div><div class="kgt-place-results" role="listbox" aria-label="Places"></div><p class="hint" role="status" data-place-status>Loading places...</p></div></div>
-        <div class="kgt-body">${editor}</div><footer class="kgc-foot">${hint ? `<span class="kgt-hint">${hint}</span>` : ""}<span class="sp"></span>
+      return `${getPlaces ? `<div class="kgt-links"><button type="button" data-act="place-picker" aria-expanded="false"><i class="fa-solid fa-link"></i> Insert place link</button><span class="hint">Links open another place's card.</span>
+        <div class="kgt-place-picker" hidden><div class="kgt-place-search"><input type="search" aria-label="Find a place to link" placeholder="Find a place, e.g. Iron Flagon Inn" autocomplete="off"><button type="button" data-act="close-picker" aria-label="Close place search"><i class="fa-solid fa-xmark"></i></button></div><div class="kgt-place-results" role="listbox" aria-label="Places"></div><p class="hint" role="status" data-place-status>Loading places...</p></div></div>` : ""}
+        <div class="kgt-body${journalEditor ? " journal-page-content" : ""}">${editor}</div><footer class="kgc-foot">${hint ? `<span class="kgt-hint">${hint}</span>` : ""}<span class="sp"></span>
         <button data-act="cancel"><i class="fa-solid fa-xmark"></i> Cancel</button><button data-act="ok" class="main"><i class="fa-solid fa-check"></i> Done</button></footer>`;
     }
     _replaceHTML(html, content) {
       // The custom element dispatches this event synchronously while it is connected.
       if (!content.kgtPlugins) {
         content.kgtPlugins = true;
-        content.addEventListener('plugins', e => capturePlaceEditor(e, view => { this.editorView = view; }));
+        content.addEventListener("plugins", e => {
+          capturePlaceEditor(e, view => { this.editorView = view; });
+          journalEditor?.(this.element, e.plugins);
+        });
       }
       content.innerHTML = html;
       if (content.kgtBound) return;
@@ -249,8 +252,8 @@ function textWindow({ id, title, value, hint, getPlaces }) {
         if (el) this.textSelection = {start: el.selectionStart, end: el.selectionEnd};
       });
       const search = content.querySelector('.kgt-place-search input');
-      search.addEventListener('input', e => { e.stopPropagation(); this.#searchPlaces(content); });
-      search.addEventListener('keydown', e => {
+      search?.addEventListener('input', e => { e.stopPropagation(); this.#searchPlaces(content); });
+      search?.addEventListener('keydown', e => {
         e.stopPropagation();
         if (e.key === 'Escape') { e.preventDefault(); this.#hidePicker(content); }
         else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {

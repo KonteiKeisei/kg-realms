@@ -1546,7 +1546,6 @@ async function drawRegion() {
       groundGeometry: world.ground ? Object.fromEntries(["land", "water", "cover", "rivers", "borders", "roads", "trails", "cliffs", "nature", "forests", "frame"].filter((k) => world.ground[k]).map((k) => [k, worldUrl(region.world, world.ground[k])])) : null
   });
   if (current?.scene !== scene) return;
-  mapAssets.afterDraw();
   refreshEncounters();
   layer.setRiverNames(waterwaysOf(current.region.world));
   journeyLight.attach(layer.frame);

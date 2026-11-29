@@ -5,6 +5,7 @@
 //  - Exhaustion: added to every character in the challenge, up to 6.
 //  - Time: the world clock moves on.
 //  - A journal entry: linked on the summary card.
+import { challengeJournalView } from "./journal.mjs";
 import { RESULTS, ABILITIES, contributions } from "./model.mjs";
 
 const ID = "kg-realms";
@@ -14,7 +15,7 @@ const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 export function effectLine(e) {
   if (e.kind === "item") return `Item: ${e.name}`;
   if (e.kind === "journal") return `Journal: ${e.name}`;
-  if (e.kind === "damage") return `${e.formula} ${e.type} damage${e.save ? `, DC ${e.dc} ${ABILITIES[e.save]} save for half` : ""}`;
+  if (e.kind === "damage") return `${e.formula} ${e.type} damage${e.save ? `, DC ${e.dc} ${ABILITIES[e.save]} save for half` : ""}${e.actor && e.target === "actor" ? ` for ${e.actor.name}` : ""}`;
   if (e.kind === "exhaustion") return `Exhaustion +${e.levels} for everyone`;
   if (e.kind === "time") return `${e.hours} hour${e.hours === 1 ? "" : "s"} pass`;
   return "";
@@ -32,11 +33,14 @@ export async function giveItem(e, actorId) {
   return `${src.name} to ${actor.name}`;
 }
 
-export async function postDamage(e, run) {
+export async function postDamage(e, run, label = RESULTS[run.result] ?? "") {
   const save = e.save ? `[[/save ${e.save} ${e.dc}]] ` : "";
   await ChatMessage.create({
     speaker: { alias: run.name },
-    content: `<div class="kgr-challenge-card"><p><b>${esc(run.name)}</b>: ${esc(RESULTS[run.result] ?? "")}</p><p>${save}[[/damage ${esc(e.formula)} ${esc(e.type)}]]</p><p><small>${esc(run.party.map((p) => p.name).join(", "))}${e.save ? ": roll the save, then the GM applies the damage, halved on a success." : ""}</small></p></div>`
+    content: `<div class="kgr-challenge-card"><p><b>${esc(run.name)}</b>: ${esc(label)}</p><p>${save}[[/damage ${esc(e.formula)} ${esc(e.type)}]]</p><p><small>${run.party.map(p => {
+      const label = esc(p.name);
+      return /^[A-Za-z0-9_.-]+$/.test(p.uuid ?? "") ? `@UUID[${p.uuid}]{${label.replaceAll("}", "&#125;")}}` : label;
+    }).join(", ")}${e.save ? ": roll the save, then the GM applies the damage, halved on a success." : ""}</small></p></div>`
   });
   return "damage card posted";
 }
@@ -59,7 +63,10 @@ export async function passTime(e) {
 /** Apply one effect. gives: { index: actorId } for items. */
 export async function applyEffect(e, run, { actorId = null } = {}) {
   if (e.kind === "item") return giveItem(e, actorId);
-  if (e.kind === "damage") return postDamage(e, run);
+  if (e.kind === "damage") {
+    if (e.target === "actor" && !e.actor) throw new Error("choose an actor for this damage effect");
+    return postDamage(e, e.target === "actor" ? { ...run, party: [e.actor] } : run);
+  }
   if (e.kind === "exhaustion") return addExhaustion(e, run);
   if (e.kind === "time") return passTime(e);
   return null;
@@ -72,6 +79,6 @@ export async function postSummary(run) {
   const effects = o.effects.map((e) => `<li>${e.kind === "journal" ? `@UUID[${esc(e.uuid)}]{${esc(e.name)}}` : esc(effectLine(e))}</li>`).join("");
   await ChatMessage.create({
     speaker: { alias: run.name },
-    content: `<div class="kgr-challenge-card"><h3>${esc(run.name)}: ${esc(RESULTS[run.result] ?? "")}</h3><p>${run.succ} success${run.succ === 1 ? "" : "es"}, ${run.fail} failure${run.fail === 1 ? "" : "s"}.</p>${o.text ? `<p>${esc(o.text)}</p>` : ""}${effects ? `<ul>${effects}</ul>` : ""}${who ? `<p><small>${who}</small></p>` : ""}</div>`
+    content: `<div class="kgr-challenge-card"><h3>${esc(run.name)}: ${esc(RESULTS[run.result] ?? "")}</h3><p>${run.succ} success${run.succ === 1 ? "" : "es"}, ${run.fail} failure${run.fail === 1 ? "" : "s"}.</p>${challengeJournalView(o.text, { secrets: false })}${effects ? `<ul>${effects}</ul>` : ""}${who ? `<p><small>${who}</small></p>` : ""}</div>`
   });
 }

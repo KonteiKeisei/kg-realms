@@ -193,3 +193,56 @@ test('a failed manifest load restores only the requested worlds saved package af
   assert.equal(await fresh.prepare({world:'missing-world',sourceMap:f.m.sourceMap}),null);assert.equal(store.manifest,null);
  }finally{globalThis.fetch=originalFetch;}
 });
+
+test('the map and its files window can start while saved-folder permission is pending', {timeout: 2000}, async () => {
+ const {MapAssets}=await import('../scripts/terrain/map-assets.mjs');
+ const {mapAssetsMenu}=await import('../scripts/terrain/ui-map-assets.mjs');
+ const {registerWorld}=await import('../scripts/worlds.mjs');
+ const f=await setup(['terrain']);await f.store.download();
+ let allow;
+ f.folder.queryPermission=()=>new Promise(resolve=>{allow=resolve;});
+ const store=new MapAssetStore({record:f.saved,fetcher:f.fetcher,intervalMs:0,retries:0});
+ const service=new MapAssets({store});
+ registerWorld({id:'pending-folder',module:'pending-folder',terrainPack:'terrain-pack.json'});
+ const globals={fetch:globalThis.fetch,foundry:globalThis.foundry,game:globalThis.game};
+ globalThis.fetch=async()=>({ok:true,json:async()=>f.m});
+ globalThis.foundry={applications:{api:{ApplicationV2:class {}}},utils:{escapeHTML:s=>s}};
+ globalThis.game={settings:{get:()=>128}};
+ try {
+  const preparing=service.prepare({world:'pending-folder',sourceMap:f.m.sourceMap});
+  const Menu=mapAssetsMenu(service), menu=new Menu();
+  assert.match(await menu._renderHTML(),/Reconnect folder/);
+  menu.stop();
+  const terrain=(await preparing).makeLayer();
+  assert.equal(store.restoringFolder,true);
+  service.decoder.acquire=(tile,source)=>store.bytes(tile,source);
+  const tile=f.m.lods[0].tiles[0];
+  assert.equal(await sha256(await terrain.loadKtx(tile)),tile.hash);
+  assert.equal(f.calls.length,2);
+  allow('granted');await store.restoring;
+  assert.equal(store.state,'connected');
+  assert.equal(await sha256(await terrain.loadKtx(tile)),tile.hash);
+  assert.equal(f.calls.length,2);
+ } finally {
+  allow?.('granted');
+  await store.restoring;
+  Object.assign(globalThis,globals);
+ }
+});
+
+test('a late startup folder check cannot replace a newly selected folder or streaming choice', async () => {
+ const f=await setup(['terrain']);await f.store.download();
+ let allow;
+ f.folder.queryPermission=()=>new Promise(resolve=>{allow=resolve;});
+ const store=new MapAssetStore({record:f.saved});
+ store.setManifest(f.m);
+ const restoring=store.restore();
+ await new Promise(setImmediate);
+ await store.stream();
+ const replacement=new Dir('Replacement');
+ await store.adopt(replacement);
+ allow('granted');await restoring;
+ assert.equal(store.handle,replacement);
+ assert.equal(store.choice,'stream');
+ assert.equal(store.installed,null);
+});

@@ -1,5 +1,22 @@
 import {MapRequests} from './asset-request.mjs';
 import {DownloadProgress} from './download-progress.mjs';
+const FOLDER_TIMEOUT_MS = 5000;
+class FolderTimeout extends Error {}
+
+async function withFolderTimeout(operation) {
+  let timer;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new FolderTimeout('Saved map folder check timed out. Reconnect the folder to use local maps.')), FOLDER_TIMEOUT_MS);
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const OWNER={schema:1,kind:'kg-realms-map-assets'};
 export const missing=e=>e?.name==='NotFoundError';
 export async function sha256(bytes){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(n=>n.toString(16).padStart(2,'0')).join('');}
@@ -56,61 +73,91 @@ export class MapAssetStore {
     this.emit();
   }
   restore(){return this.restoring??=this.#restore();}
-  async #restore(){
-    if(this.restored)return;this.restored=true;
-    let saved={};try{saved=await this.record.get();}catch{this.rememberWarning='This browser could not restore its saved folder connection.';}
-    // Before 0.75.6 one choice served every world; it was made for Toril's map.
-    this.worldPacks={...(saved.worldPacks??{})};this.choices={...(saved.choices??{})};const legacy=saved.choice&&saved.choice!=='ask'?saved.choice:null;
-    if(legacy&&!saved.choices)this.choices['faerun-terrain']=legacy;
-    this.handle=saved.handle;
-    if(!this.handle)return;
-    try{if(await this.permission('read')!=='granted'){this.state='reconnect';this.emit();return;}await this.openFolder(false);}catch(e){this.issue=e.message;this.state='reconnect';}
+  async #restore() {
+    const attempt = this.folderAttempt;
+    this.restoringFolder = true;
+    this.emit();
+    try {
+      const saved = await withFolderTimeout(this.record.get());
+      this.restoredPreferences = true;
+      const legacyChoices = saved.choice && saved.choice !== 'ask' ? {'faerun-terrain': saved.choice} : {};
+      this.worldPacks = {...saved.worldPacks, ...this.worldPacks};
+      this.choices = {...(saved.choices ?? legacyChoices), ...this.choices};
+      if (attempt !== this.folderAttempt) return;
+      this.handle = saved.handle;
+      if (!saved.handle) return;
+      const folder = await withFolderTimeout((async () => {
+        if (await this.permission('read', saved.handle) !== 'granted') return null;
+        return this.openFolder(false, saved.handle);
+      })());
+      if (attempt !== this.folderAttempt) return;
+      if (folder) this.connectFolder(saved.handle, folder);
+      else this.state = 'reconnect';
+    } catch (error) {
+      if (attempt !== this.folderAttempt) return;
+      if (this.handle) this.state = 'reconnect';
+      this.rememberWarning = error.message;
+    } finally {
+      this.restoringFolder = false;
+      this.emit();
+    }
   }
-  async permission(mode){return this.handle?.queryPermission?this.handle.queryPermission({mode}):'granted';}
+  async permission(mode, handle = this.handle) { return handle?.queryPermission ? handle.queryPermission({mode}) : 'granted'; }
   async remember(){try{await this.record.set({choices:{...this.choices},handle:this.handle,worldPacks:{...this.worldPacks}});}catch{this.rememberWarning='The files are saved, but this browser could not remember the folder. Reconnect it next time.';}}
   async choose(){const pending=this.picker();const h=await pending;await this.adopt(h);}
   async reconnect(){
-    if(!this.handle)return this.choose();
-    const pending=this.handle.requestPermission?.({mode:'readwrite'});if(pending&&await pending!=='granted')throw Error('Folder access was not granted.');
-    await this.openFolder(false);this.issue=null;this.emit();
+    const handle = this.handle;
+    if(!handle)return this.choose();
+    const attempt = this.folderAttempt = (this.folderAttempt ?? 0) + 1;
+    const pending=handle.requestPermission?.({mode:'readwrite'});if(pending&&await pending!=='granted')throw Error('Folder access was not granted.');
+    const folder = await withFolderTimeout(this.openFolder(false, handle));
+    if (this.folderAttempt === attempt) this.connectFolder(handle, folder);
   }
   async adopt(handle){
     if(this.active)throw Error('Pause the current download before changing folders.');
-    const previous=Object.fromEntries(['handle','directory','objects','receipts','installed','state'].map(k=>[k,this[k]]));this.handle=handle;
-    try{await this.openFolder(true);}catch(e){Object.assign(this,previous);throw e;}
-    await this.remember();this.issue=null;this.emit();
+    const attempt = this.folderAttempt = (this.folderAttempt ?? 0) + 1;
+    const folder = await this.openFolder(true, handle);
+    if (this.folderAttempt !== attempt) return;
+    this.connectFolder(handle, folder);
+    await this.remember();
   }
-  async json(name,fallback){try{return JSON.parse(await(await(await this.directory.getFileHandle(name)).getFile()).text());}catch(e){if(missing(e))return fallback;throw e;}}
-  async writeJson(name,value){const f=await this.directory.getFileHandle(name,{create:true}),w=await f.createWritable();try{await w.write(JSON.stringify(value));await w.close();}catch(e){await w.abort().catch(()=>{});throw e;}}
-  async openFolder(create){
+  connectFolder(handle, folder) {
+    Object.assign(this, folder, {handle, lastScan: null, state: 'connected', issue: null});
+    this.emit();
+  }
+  async json(name,fallback,directory=this.directory){try{return JSON.parse(await(await(await directory.getFileHandle(name)).getFile()).text());}catch(e){if(missing(e))return fallback;throw e;}}
+  async writeJson(name,value,directory=this.directory){const f=await directory.getFileHandle(name,{create:true}),w=await f.createWritable();try{await w.write(JSON.stringify(value));await w.close();}catch(e){await w.abort().catch(()=>{});throw e;}}
+  async openFolder(create,handle){
     let selectedOwner=null;
-    try{selectedOwner=JSON.parse(await(await(await this.handle.getFileHandle('managed.json')).getFile()).text());}catch(e){if(!missing(e)&&this.handle.name==='KG Realms')throw Error('This KG Realms folder has an invalid owner file.');}
-    const directory=selectedOwner?.kind===OWNER.kind&&selectedOwner.schema===1?this.handle:await this.handle.getDirectoryHandle('KG Realms',{create});
-    this.directory=directory;
-    const owner=await this.json('managed.json',null);
+    try{selectedOwner=await this.json('managed.json',null,handle);}catch(e){if(handle.name==='KG Realms')throw Error('This KG Realms folder has an invalid owner file.');}
+    const directory=selectedOwner?.kind===OWNER.kind&&selectedOwner.schema===1?handle:await handle.getDirectoryHandle('KG Realms',{create});
+    const owner=await this.json('managed.json',null,directory);
     if(!owner){
       if(!create)throw Error('The selected folder is not a KG Realms map folder.');
       for await(const [name] of directory.entries())throw Error(`The KG Realms subfolder already contains unrecognised files (${name}). Choose another folder.`);
-      await this.writeJson('managed.json',OWNER);
+      await this.writeJson('managed.json',OWNER,directory);
     }else if(owner.kind!==OWNER.kind||owner.schema!==1)throw Error('The selected folder belongs to a different map manager.');
-    this.objects=await directory.getDirectoryHandle('objects',{create});
-    try{this.receipts=await this.json('verified.json',{});if(!this.receipts||Array.isArray(this.receipts)||typeof this.receipts!=='object')throw Error('Invalid saved index');}
-    catch{this.receipts={};this.rememberWarning='The saved file index needs rebuilding. Verify and repair will reuse valid map files.';}
-    // Each world's saved package: active-<pack>.json (before 0.75.6, Toril's only: active.json).
-    this.installedAll={};
-    try{const legacy=await this.json('active.json',null);if(legacy){packFiles(legacy);this.installedAll[legacy.id]=legacy;}}
-    catch{this.rememberWarning='The saved package index needs rebuilding. Verify and repair will reuse valid map files.';}
+    const objects=await directory.getDirectoryHandle('objects',{create});
+    let receipts, rememberWarning;
+    try{receipts=await this.json('verified.json',{},directory);if(!receipts||Array.isArray(receipts)||typeof receipts!=='object')throw Error('Invalid saved index');}
+    catch{receipts={};rememberWarning='The saved file index needs rebuilding. Verify and repair will reuse valid map files.';}
+    // Before 0.75.6, Toril's package was stored as active.json.
+    const installedAll={};
+    const readPack=async name=>{
+      try{const pack=await this.json(name,null,directory);if(pack){packFiles(pack);installedAll[pack.id]=pack;}}
+      catch{rememberWarning='The saved package index needs rebuilding. Verify and repair will reuse valid map files.';}
+    };
+    await readPack('active.json');
     for await(const [name] of directory.entries()){
-      if(!/^active-[\w-]+\.json$/.test(name))continue;
-      try{const pack=await this.json(name,null);if(pack){packFiles(pack);this.installedAll[pack.id]=pack;}}catch{this.rememberWarning='A saved package index needs rebuilding. Verify and repair will reuse valid map files.';}
+      if(/^active-[\w-]+\.json$/.test(name))await readPack(name);
     }
-    this.lastScan=null;this.state='connected';this.emit();
+    return {directory, objects, receipts, installedAll, rememberWarning};
   }
   status(){
     const files=this.files??new Map(),total=[...files.values()].reduce((n,t)=>n+t.ktxBytes,0),present=[...files.values()].filter(t=>this.receipts[t.hash]?.bytes===t.ktxBytes),done=present.reduce((n,t)=>n+t.ktxBytes,0);
     const upToDate=!!this.installed&&this.installed.fingerprint===this.manifest?.fingerprint;
     const retry=[...this.retrying.values()].sort((a,b)=>b.retryAt-a.retryAt)[0]??null;
-    return {state:this.state,revision:this.revision??0,choice:this.choice,folder:this.handle?.name??null,folderLabel:this.handle?(this.directory===this.handle?this.handle.name:`${this.handle.name} / KG Realms`):null,supported:this.supported(),totalBytes:total,doneBytes:done,remainingBytes:total-done,spaceNeededBytes:total>done||!upToDate?total-done+2*(this.largest??0)+(this.metadataAllowance??0):0,receivedBytes:[...this.transfers.values()].reduce((n,x)=>n+x,0),files:files.size,completed:present.length,active:!!this.active,installed:!!this.installed,upToDate,retry,transfer:this.progress.snapshot({remainingBytes:total-done,remainingFiles:files.size-present.length,retrying:!!retry}),failedRequest:this.failedRequest??null,issue:this.issue??null,warning:this.rememberWarning??null};
+    return {state:this.state,restoringFolder:this.restoringFolder,folderReady:!!this.objects,revision:this.revision??0,choice:this.choice,folder:this.handle?.name??null,folderLabel:this.handle?(this.directory===this.handle?this.handle.name:`${this.handle.name} / KG Realms`):null,supported:this.supported(),totalBytes:total,doneBytes:done,remainingBytes:total-done,spaceNeededBytes:total>done||!upToDate?total-done+2*(this.largest??0)+(this.metadataAllowance??0):0,receivedBytes:[...this.transfers.values()].reduce((n,x)=>n+x,0),files:files.size,completed:present.length,active:!!this.active,installed:!!this.installed,upToDate,retry,transfer:this.progress.snapshot({remainingBytes:total-done,remainingFiles:files.size-present.length,retrying:!!retry}),failedRequest:this.failedRequest??null,issue:this.issue??null,warning:this.rememberWarning??null};
   }
   async #read(t){
     if(!this.objects)throw Error('Reconnect the map folder to use local maps.');
@@ -120,7 +167,24 @@ export class MapAssetStore {
     if(!this.verified.has(signature)){if(await sha256(bytes)!==t.hash)throw Error('A local map file is damaged. Use Repair download.');this.verified.add(signature);}
     return bytes;
   }
-  async bytes(t,{network=!(this.choice==='local'&&this.installed),priority=1,base=this.base}={}){
+  async bytes(t,{network=!(this.choice==='local'&&this.installed),priority=1,base=this.base,packId}={}){
+    if (packId) {
+      const objects = this.objects;
+      if (!objects || (network && (this.state === 'reconnect' || this.choices?.[packId] !== 'local'))) {
+        if (!network) throw Error('Reconnect the saved map folder to use this offline map.');
+        return (await this.#fetch(t,priority,base)).slice(0);
+      }
+      try { return await withFolderTimeout(this.#read(t)); }
+      catch (error) {
+        if (this.objects === objects && !missing(error)) {
+          if (error instanceof FolderTimeout || error.name === 'NotAllowedError') this.state = 'reconnect';
+          this.issue = error.message;
+          this.emit();
+        }
+        if (!network) throw error;
+        return (await this.#fetch(t,priority,base)).slice(0);
+      }
+    }
     if(this.objects){try{return await this.#read(t);}catch(e){if(!missing(e)){this.issue=e.message;this.emit();}delete this.receipts[t.hash];}}
     // This world's own saved map is never quietly swapped for downloads: a missing file is a repair.
     // Any other world's map (streamed, or not saved yet) comes from the server (0.75.6).

@@ -18,6 +18,9 @@ export const SKILLS = Object.freeze({
 export const ABILITIES = Object.freeze({ str: "Strength", dex: "Dexterity", con: "Constitution", int: "Intelligence", wis: "Wisdom", cha: "Charisma" });
 export const SPELL_EFFECTS = Object.freeze({ auto: "Grants an automatic success", dc2: "Lowers the DC by 2", adv: "Gives advantage" });
 export const STAGE_ENDS = Object.freeze({ acted: "every character has acted", gm: "the GM moves on" });
+export const APPROACH_EFFECTS = Object.freeze({
+  none: "None", advantage: "Advantage next stage", disadvantage: "Disadvantage next stage", damage: "Damage"
+});
 export const RESULTS = Object.freeze({ full: "Full success", partial: "Partial success", fail: "Failure" });
 
 const int = (v, d, lo = 0, hi = 99) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
@@ -31,10 +34,11 @@ export function optionLabel(key) {
   if (type === "check") return `${ABILITIES[k] ?? k} check`;
   return String(key ?? "");
 }
-export const validOption = (key) => { const [type, k] = String(key ?? "").split(":"); return (type === "skill" && k in SKILLS) || (type === "check" && k in ABILITIES); };
+export const validOption = (key) => { const [type, k] = String(key ?? "").split(":"); return (type === "skill" && Object.hasOwn(SKILLS, k)) || (type === "check" && Object.hasOwn(ABILITIES, k)); };
 
-export const blankApproach = () => ({ id: id(), options: [], dc: 15, text: "" });
-export const blankStage = (n = 1) => ({ id: id(), title: `Round ${n}`, time: "", read: "", approaches: [blankApproach()], spells: [], spellEffect: "auto", spellNote: "" });
+export const blankApproachEffect = () => ({ kind: "none", target: "roller", options: [], actor: null, formula: "1d6", type: "bludgeoning", bypassStages: [] });
+export const blankApproach = () => ({ id: id(), options: [], dc: 15, text: "", onSuccess: blankApproachEffect(), onFailure: blankApproachEffect() });
+export const blankStage = (n = 1) => ({ id: id(), title: `Round ${n}`, time: "", seconds: 6, branches: {}, read: "", approaches: [blankApproach()], spells: [], spellEffect: "auto", spellNote: "", criticalSuccess: "", criticalFailure: "" });
 export const blankOutcome = () => ({ text: "", effects: [] });
 
 export function blankChallenge(name = "New skill challenge") {
@@ -48,14 +52,41 @@ export function blankChallenge(name = "New skill challenge") {
   };
 }
 
+function damageActor(raw) {
+  return raw?.uuid && raw.name ? { uuid: str(raw.uuid, 300), name: str(raw.name, 200) } : null;
+}
+
 function normalizeEffect(e) {
   if (!e || typeof e !== "object") return null;
   if (e.kind === "item" && e.uuid) return { kind: "item", uuid: str(e.uuid, 300), name: str(e.name, 200), img: str(e.img, 500) };
   if (e.kind === "journal" && e.uuid) return { kind: "journal", uuid: str(e.uuid, 300), name: str(e.name, 200) };
-  if (e.kind === "damage") return { kind: "damage", formula: str(e.formula || "1d6", 60), type: str(e.type || "bludgeoning", 30), save: e.save in ABILITIES ? e.save : "", dc: int(e.dc, 15, 1, 40) };
+  if (e.kind === "damage") return { kind: "damage", formula: str(e.formula || "1d6", 60), type: str(e.type || "bludgeoning", 30), save: e.save in ABILITIES ? e.save : "", dc: int(e.dc, 15, 1, 40), ...(e.target === "actor" ? { target: "actor", actor: damageActor(e.actor) } : {}) };
   if (e.kind === "exhaustion") return { kind: "exhaustion", levels: int(e.levels, 1, 1, 6) };
   if (e.kind === "time") return { kind: "time", hours: int(e.hours, 1, 1, 24 * 30) };
   return null;
+}
+
+function validBypassStages(ids, stages) {
+  const requested = new Set(Array.isArray(ids) ? ids : []);
+  return stages.filter(stage => requested.has(stage.id)).map(stage => stage.id);
+}
+
+export function approachEffectOptions(effect) {
+  const options = Array.isArray(effect?.options) ? effect.options : [effect?.option];
+  return [...new Set(options.filter(validOption))];
+}
+
+function normalizeApproachEffect(raw) {
+  const defaults = blankApproachEffect();
+  return {
+    kind: Object.hasOwn(APPROACH_EFFECTS, raw?.kind) ? raw.kind : defaults.kind,
+    target: ["party", "actor"].includes(raw?.target) ? raw.target : defaults.target,
+    options: approachEffectOptions(raw),
+    actor: damageActor(raw?.actor),
+    formula: str(raw?.formula || defaults.formula, 60),
+    type: str(raw?.type || defaults.type, 30),
+    bypassStages: Array.isArray(raw?.bypassStages) ? raw.bypassStages : []
+  };
 }
 
 /** A challenge from stored or edited data, every field checked and defaulted. */
@@ -64,17 +95,33 @@ export function normalizeChallenge(raw) {
   const goal = { succ: int(r.goal?.succ, b.goal.succ, 1, 50), fail: int(r.goal?.fail, b.goal.fail, 1, 50), partial: 0 };
   goal.partial = int(r.goal?.partial, Math.min(b.goal.partial, goal.succ), 0, goal.succ);
   const stages = (Array.isArray(r.stages) ? r.stages : b.stages).slice(0, 20).map((s, i) => ({
-    id: str(s?.id || id(), 20), title: str(s?.title || `Round ${i + 1}`, 200), time: str(s?.time, 60), read: str(s?.read),
+    id: str(s?.id || id(), 20), title: str(s?.title || `Round ${i + 1}`, 200), time: str(s?.time, 60), read: str(s?.read, 64000),
+    seconds: int(s?.seconds ?? 6, 6, 0, 3600),
+    criticalSuccess: str(s?.criticalSuccess, 64000), criticalFailure: str(s?.criticalFailure, 64000),
     approaches: (Array.isArray(s?.approaches) ? s.approaches : []).slice(0, 20).map((a) => ({
       id: str(a?.id || id(), 20), options: [...new Set((Array.isArray(a?.options) ? a.options : []).filter(validOption))].slice(0, 6),
-      dc: int(a?.dc, 15, 1, 40), text: str(a?.text, 500)
+      dc: int(a?.dc, 15, 1, 40), text: str(a?.text, 64000),
+      onSuccess: normalizeApproachEffect(a?.onSuccess), onFailure: normalizeApproachEffect(a?.onFailure)
     })),
     spells: (Array.isArray(s?.spells) ? s.spells : []).map((x) => str(typeof x === "string" ? x : x?.name, 120)).filter(Boolean).slice(0, 20),
     spellEffect: s?.spellEffect in SPELL_EFFECTS ? s.spellEffect : "auto", spellNote: str(s?.spellNote, 500)
   }));
-  const outcome = (o) => ({ text: str(o?.text), effects: (Array.isArray(o?.effects) ? o.effects : []).map(normalizeEffect).filter(Boolean).slice(0, 20) });
+  stages.forEach((stage, index) => {
+    const later = stages.slice(index + 1);
+    for (const approach of stage.approaches) {
+      for (const effect of [approach.onSuccess, approach.onFailure]) {
+        effect.bypassStages = validBypassStages(effect.bypassStages, later);
+      }
+    }
+    stage.branches = {};
+    for (const result of Object.keys(RESULTS)) {
+      const target = r.stages?.[index]?.branches?.[result];
+      if (target === "finish" || stages.slice(index + 1).some(({ id }) => id === target)) stage.branches[result] = target;
+    }
+  });
+  const outcome = (o) => ({ text: str(o?.text, 64000), effects: (Array.isArray(o?.effects) ? o.effects : []).map(normalizeEffect).filter(Boolean).slice(0, 20) });
   return {
-    name: str(r.name || b.name, 200), hook: str(r.hook), goal,
+    name: str(r.name || b.name, 200), hook: str(r.hook, 64000), goal,
     rules: { noRepeat: r.rules?.noRepeat !== false, spells: r.rules?.spells !== false, showDC: r.rules?.showDC !== false, everyone: !!r.rules?.everyone },
     stageEnd: r.stageEnd in STAGE_ENDS ? r.stageEnd : "acted",
     stages: stages.length ? stages : b.stages,
@@ -142,6 +189,38 @@ export function startRun(challenge, roster, { now = 0, scene = "", runId = id(),
   };
 }
 
+export function startTracker(challenge, options) {
+  const run = startRun(challenge, [], options);
+  // Journal content and structured effects are unnecessary in a tracker scene flag.
+  return {
+    id: run.id, scene: run.scene, name: run.name, goal: run.goal, started: run.started,
+    stage: 0, succ: 0, fail: 0, tracker: [{ succ: 0, fail: 0 }]
+  };
+}
+
+export function markTracker(run, mark) {
+  if (!run.tracker || !["succ", "fail"].includes(mark)) return false;
+  run.tracker[run.stage][mark] += 1;
+  run[mark] += 1;
+  return true;
+}
+
+export function moveTracker(run, direction, at = Date.now()) {
+  if (!run.tracker || (direction !== 1 && direction !== -1) || run.stage + direction < 0) return false;
+  if (direction === -1) {
+    run.stage -= 1;
+    run.stageTransition = null;
+    return true;
+  }
+  const stage = run.stage, { succ, fail } = run.tracker[stage];
+  run.stage += 1;
+  const firstVisit = !run.tracker[run.stage];
+  run.tracker[run.stage] ??= { succ: 0, fail: 0 };
+  const result = succ ? (fail ? "partial" : "full") : fail ? "fail" : null;
+  run.stageTransition = { stage, at, result, seconds: firstVisit ? 6 : 0 };
+  return true;
+}
+
 export const currentStage = (run) => run?.stages?.[run.stage] ?? null;
 
 /** The GM adds a character to the challenge (0.98.4). False when they're already in or it's over. */
@@ -155,8 +234,14 @@ export function addMember(run, p) {
 export function removeMember(run, actorId) {
   if (!run || run.result || !run.party.some((x) => x.id === actorId)) return false;
   run.party = run.party.filter((x) => x.id !== actorId);
+  for (const key of Object.keys(run.approachMembers ?? {})) {
+    run.approachMembers[key] = approachMembers(run, key);
+  }
   delete run.requests?.[actorId];
   delete run.boosts?.[actorId];
+  for (const pending of pendingFor(run, actorId)) {
+    if (pending.group) cancelGroupRoll(run, pending.group);
+  }
   run.pending = pendingRolls(run).filter((p) => p.actor !== actorId);
   return true;
 }
@@ -202,17 +287,147 @@ export function assignRoll(run, actorId, { approach = null, options = null, dc =
   return p;
 }
 
+/** Set up one check per member of a group, with a single group result. */
+export function assignGroupRoll(run, approach, leader, helpers) {
+  if (!run || run.result) return null;
+  const members = [leader, ...new Set(helpers.filter(actor => actor !== leader))];
+  const options = currentStage(run)?.approaches[approach]?.options ?? [];
+  const unavailable = (actor) => !member(run, actor)
+    || !options.some(option => !run.rules.noRepeat || !run.used[actor]?.includes(option))
+    || pendingFor(run, actor).some(pending => pending.approach === approach)
+    || run.acts.some(act => act.stage === run.stage && act.actor === actor && act.approach === approach);
+  if (members.length < 2 || members.some(unavailable)) return null;
+
+  const group = { id: id(), stage: run.stage, approach, leader, members, name: member(run, leader).name };
+  (run.groups ??= []).push(group);
+  for (const actor of members) assignRoll(run, actor, { approach }).group = group.id;
+  return group;
+}
+
+export function cancelGroupRoll(run, groupId) {
+  const group = run.groups?.find(group => group.id === groupId);
+  if (!group || group.stage !== run.stage || group.result != null || group.cancelled) return false;
+  group.cancelled = true;
+  run.pending = pendingRolls(run).filter(pending => pending.group !== groupId);
+  return true;
+}
+
+export function isStageBypassed(run, stage) {
+  return run.bypassedStages?.includes(stage.id) ?? false;
+}
+
+function applyStageBypasses(run, approachIndex, success) {
+  const approach = currentStage(run)?.approaches[approachIndex];
+  const effect = success ? approach?.onSuccess : approach?.onFailure;
+  const ids = validBypassStages(effect?.bypassStages, run.stages.slice(run.stage + 1));
+  if (ids.length) run.bypassedStages = [...new Set([...(run.bypassedStages ?? []), ...ids])];
+}
+
+function settleGroupRoll(run, groupId, result) {
+  const group = run.groups.find(group => group.id === groupId);
+  if (pendingRolls(run).some(pending => pending.group === groupId)) return;
+  const acts = run.acts.filter(act => act.group === groupId && act.kind === "roll");
+  const successes = acts.filter(act => act.success).length;
+  const tied = successes * 2 === acts.length;
+  group.result = result ?? (tied ? acts.find(act => act.actor === group.leader).success : successes * 2 > acts.length);
+  run.acts.push({ kind: "group", stage: run.stage, group: group.id, success: group.result, actor: null });
+  applyStageBypasses(run, group.approach, group.result);
+  if (group.result) run.succ += 1; else run.fail += 1;
+  settle(run);
+}
+
+/** Run-only assignments. The same character can help with several approaches. */
+export function setApproachMembers(run, approach, actors) {
+  if (!run || run.result || !currentStage(run)?.approaches[approach]) return false;
+  const assignments = (run.approachMembers ??= {});
+  assignments[approach] = [...new Set(actors)].filter(actor => member(run, actor));
+  return true;
+}
+
+export function approachMembers(run, approach) {
+  return (run.approachMembers?.[approach] ?? []).filter(actor => member(run, actor));
+}
+
+export function approachRollOptions(run, approach, actors) {
+  const a = currentStage(run)?.approaches[approach];
+  if (!a || !actors.length) return [];
+  return a.options.filter(option => actors.every(actor => member(run, actor)
+    && (!run.rules.noRepeat || !run.used[actor]?.includes(option))));
+}
+
+export function addRunApproach(run, { title, option, dc, text, bypassOnSuccess, bypassOnFailure }, actors) {
+  if (!run || run.result || !String(title ?? "").trim() || !validOption(option)) return false;
+  const stage = currentStage(run), later = run.stages.slice(run.stage + 1), approach = blankApproach();
+  Object.assign(approach, { title: str(title, 200), options: [option], dc: int(dc, 15, 1, 40), text: str(text, 4000) });
+  approach.onSuccess.bypassStages = validBypassStages(bypassOnSuccess, later);
+  approach.onFailure.bypassStages = validBypassStages(bypassOnFailure, later);
+  stage.approaches.push(approach);
+  return setApproachMembers(run, stage.approaches.length - 1, actors);
+}
+
+/** Record all Epic results together. Flash supplies the one group outcome. */
+export function recordEpicApproach(run, approach, option, rows, groupResult, leader) {
+  const actors = approachMembers(run, approach);
+  if (!actors.length || !approachRollOptions(run, approach, actors).includes(option)
+    || typeof groupResult !== "boolean" || rows.length !== actors.length
+    || !actors.every(actor => rows.some(row => row.actor === actor && Number.isFinite(row.total)))) return false;
+
+  const group = { id: id(), stage: run.stage, approach, members: actors, leader, name: currentStage(run).approaches[approach].title || optionLabel(option), epic: true };
+  (run.groups ??= []).push(group);
+  for (const actor of actors) assignRoll(run, actor, { approach }).group = group.id;
+  const pending = pendingRolls(run).filter(roll => roll.group === group.id);
+  for (const roll of pending) {
+    const { total, natural } = rows.find(row => row.actor === roll.actor);
+    rollPending(run, roll.id, { option, total, natural, groupResult });
+  }
+  delete run.approachMembers[approach];
+  return group;
+}
+
 /** Take back a set-up roll. */
 export function unassignRoll(run, pendingId) {
+  const group = pendingRolls(run).find(pending => pending.id === pendingId)?.group;
+  if (group) return cancelGroupRoll(run, group);
   const before = pendingRolls(run).length;
   run.pending = pendingRolls(run).filter((p) => p.id !== pendingId);
   return run.pending.length !== before;
 }
 
+export function approachDamage(run, rollId) {
+  if (!rollId) return null;
+  const act = run.acts.find(act => act.damageId === rollId), effect = act && approachEffect(run, act);
+  if (effect?.kind !== "damage") return null;
+  if (effect.target === "actor" && !effect.actor) return null;
+  const party = effect.target === "party" ? act.damageParty ?? run.party
+    : effect.target === "actor" ? [effect.actor] : [{ id: act.actor, name: act.name }];
+  const key = effect.target === "party" || effect.target === "actor" ? `${act.stage}:${act.approach}:${act.success}` : rollId;
+  return { effect, party, key, act };
+}
+
+export function approachEffect(run, act) {
+  if (act.kind !== "roll" || act.approach == null) return null;
+  const approach = run.stages[act.stage]?.approaches?.[act.approach];
+  return act.success ? approach?.onSuccess : approach?.onFailure;
+}
+
+function checkModifiers(run, actor, option, spellAdvantage) {
+  let advantage = !!spellAdvantage, disadvantage = false;
+  for (const act of run.acts) {
+    if (act.stage !== (run.stageHistory?.at(-1) ?? run.stage - 1) || act.actor !== actor) continue;
+    const effect = approachEffect(run, act);
+    if (!effect) continue;
+    const options = approachEffectOptions(effect);
+    if (options.length && !options.includes(option)) continue;
+    if (effect.kind === "advantage") advantage = true;
+    if (effect.kind === "disadvantage") disadvantage = true;
+  }
+  return { advantage: advantage && !disadvantage, ...(disadvantage && !advantage ? { disadvantage: true } : {}) };
+}
+
 /** The DC and advantage a set-up roll is made at, with any spell boost from the GM. */
-export function pendingTerms(run, p) {
+export function pendingTerms(run, p, option) {
   const boost = run.boosts?.[p.actor] ?? null;
-  return { dc: Math.max(1, p.dc - (boost?.dc ?? 0)), advantage: !!boost?.adv };
+  return { dc: Math.max(1, p.dc - (boost?.dc ?? 0)), ...checkModifiers(run, p.actor, option, boost?.adv) };
 }
 
 /** Whether a set-up roll's option can be rolled: not over, still in, offered, and not used up. */
@@ -223,17 +438,29 @@ export function canRollPending(run, p, option) {
 }
 
 /** A set-up roll rolled: its total is the character's act. Returns the act, or null. */
-export function rollPending(run, pendingId, { option, total }) {
+export function rollPending(run, pendingId, { option, total, natural, groupResult }) {
   const p = pendingRolls(run).find((x) => x.id === pendingId);
   if (!p || !Number.isFinite(total) || !canRollPending(run, p, option)) return null;
-  const { dc } = pendingTerms(run, p), success = total >= dc;
+  const { dc } = pendingTerms(run, p, option), success = total >= dc;
   const act = { stage: run.stage, actor: p.actor, name: member(run, p.actor).name, kind: "roll", approach: p.approach, option, total, dc, success, note: "" };
+  if (p.group) act.group = p.group;
+  if (natural === 1 || natural === 20) act.natural = natural;
+  const effect = approachEffect(run, act);
+  if (effect?.kind === "damage") {
+    act.damageId = p.id;
+    if (effect.target === "party") act.damageParty = run.party.map(({ id, name }) => ({ id, name }));
+  }
   run.acts.push(act);
   run.used[p.actor] = [...(run.used[p.actor] ?? []), option];
   delete run.boosts[p.actor];
   run.pending = pendingRolls(run).filter((x) => x.id !== pendingId);
-  if (success) run.succ += 1; else run.fail += 1;
-  settle(run);
+  if (p.group) {
+    settleGroupRoll(run, p.group, groupResult);
+  } else {
+    applyStageBypasses(run, p.approach, success);
+    if (success) run.succ += 1; else run.fail += 1;
+    settle(run);
+  }
   return act;
 }
 
@@ -263,16 +490,21 @@ export function canAct(run, actorId, option = null) {
 }
 
 /** The DC and advantage a character rolls an approach at, with any spell boost from the GM. */
-export function rollTerms(run, actorId, approachIndex) {
+export function rollTerms(run, actorId, approachIndex, option) {
   const a = currentStage(run)?.approaches?.[approachIndex];
   if (!a) return null;
   const boost = run.boosts?.[actorId] ?? null;
-  return { dc: Math.max(1, a.dc - (boost?.dc ?? 0)), advantage: !!boost?.adv };
+  return { dc: Math.max(1, a.dc - (boost?.dc ?? 0)), ...checkModifiers(run, actorId, option, boost?.adv) };
 }
 
 function settle(run) {
+  // A branching stage resolves its route after everyone has had a chance to roll.
+  if (Object.keys(currentStage(run)?.branches ?? {}).length) return run;
   if (run.succ >= run.goal.succ) run.result = "full";
   else if (run.fail >= run.goal.fail) run.result = "fail";
+  if (run.result) {
+    for (const group of run.groups ?? []) cancelGroupRoll(run, group.id);
+  }
   return run;
 }
 
@@ -280,7 +512,8 @@ function settle(run) {
 export function recordRoll(run, { actor, approach, option, total }) {
   const stage = currentStage(run), a = stage?.approaches?.[approach];
   if (!a || !a.options.includes(option) || !Number.isFinite(total) || !canAct(run, actor, option).ok) return null;
-  const terms = rollTerms(run, actor, approach), success = total >= terms.dc;
+  const terms = rollTerms(run, actor, approach, option), success = total >= terms.dc;
+  applyStageBypasses(run, approach, success);
   const act = { stage: run.stage, actor, name: member(run, actor).name, kind: "roll", approach, option, total, dc: terms.dc, success, note: "" };
   run.acts.push(act);
   run.used[actor] = [...(run.used[actor] ?? []), option];
@@ -365,18 +598,46 @@ export function endingFor(run) {
   return run.succ >= run.goal.partial && run.goal.partial > 0 ? "partial" : "fail";
 }
 
-/** On to the next stage, or the ending after the last. */
+/** Summarize the completed stage independently of the challenge's overall ending. */
+export function stageOutcome(run, stage) {
+  const acts = run.acts.filter((act) => act.stage === stage && (!act.group || act.kind === "group"));
+  const successes = acts.filter((act) => act.success === true).length;
+  const failures = acts.filter((act) => act.success === false).length;
+  return {
+    result: successes ? (failures ? "partial" : "full") : "fail",
+    successes, failures, seconds: run.stages[stage]?.seconds ?? 6
+  };
+}
+
+export function stageDestination(run) {
+  const result = stageOutcome(run, run.stage).result;
+  const target = currentStage(run)?.branches?.[result];
+  if (target === "finish") return null;
+  const index = run.stages.findIndex((stage, i) => i > run.stage && stage.id === target);
+  if (index < 0 && (run.succ >= run.goal.succ || run.fail >= run.goal.fail)) return null;
+  const next = run.stages.findIndex((stage, i) => i >= Math.max(run.stage + 1, index) && !isStageBypassed(run, stage));
+  return next < 0 ? null : next;
+}
+
+/** Continue along the outcome's branch, or resolve the challenge. */
 export function nextStage(run) {
   if (run.result) return run;
-  run.requests = {}; run.boosts = {}; run.pending = [];
-  if (run.stage >= run.stages.length - 1) { run.result = endingFor(run); return run; }
-  run.stage += 1;
+  for (const group of run.groups ?? []) cancelGroupRoll(run, group.id);
+  run.requests = {}; run.boosts = {}; run.pending = []; run.approachMembers = {};
+  const destination = stageDestination(run);
+  if (destination === null) { run.result = endingFor(run); return run; }
+  run.stageHistory ??= Array.from({ length: run.stage }, (_, index) => index);
+  run.stageHistory.push(run.stage);
+  run.stage = destination;
   return run;
 }
 
 /** End now, from the counts so far. */
 export function endEarly(run) {
-  if (!run.result) run.result = endingFor(run);
+  if (!run.result) {
+    for (const group of run.groups ?? []) cancelGroupRoll(run, group.id);
+    run.result = endingFor(run);
+  }
   return run;
 }
 

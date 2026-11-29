@@ -7,6 +7,7 @@
 //  - Macros: game.modules.get("kg-realms").api.challenges: open(scene), run(scene), end(scene).
 import { ChallengeBuilder, sceneChallenge } from "./builder.mjs";
 import { ChallengeRun, sceneRun } from "./run.mjs";
+import { loadChallengeJournalStyles } from "./journal.mjs";
 import { sceneContextEntry } from "../foundry-compat.mjs";
 
 const ID = "kg-realms";
@@ -47,7 +48,8 @@ export function installChallenges({ party, sceneLevel, onChange }) {
     if (builder.scene?.id === scene.id && builder.el) builder.render();
     if (game.user.isGM && scene.id === canvas?.scene?.id) { ui.controls?.render?.(); onChange?.(scene); }
   });
-  Hooks.once("ready", () => {
+  Hooks.once("ready", async () => {
+    await loadChallengeJournalStyles();
     runner.render();
     const api = game.modules.get(ID)?.api;
     const challenges = { open: (scene = canvas.scene) => open(scene), run: (scene = canvas.scene) => sceneRun(scene), end: (scene = canvas.scene) => runner.end(scene) };
