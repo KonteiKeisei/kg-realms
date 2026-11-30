@@ -1,7 +1,9 @@
 // Flash Token Bar 5e (module "flash-rolls-5e"): the parties on its bar, as Monk's TokenBar shows
 // them (monks-members.mjs). The same file in KG Cities (city scenes) and KG Realms (any scene with a
-// party token); nothing runs unless Flash Token Bar 5e is active. On a wanted scene:
-//  - the bar opens on its Group tab (once per scene visit; the GM can still pick another tab);
+// party token); nothing runs unless Flash Token Bar 5e is active.
+//  - the bar opens on its PCs tab, on a fresh load and each time the scene changes, on every scene
+//    (KG Realms 0.99.17 / KG Cities 0.17.9; before, a scene with a party token opened on the Group
+//    tab). A tab the GM picks holds until the next scene;
 //  - on every scene (0.98.2 / 0.17.8), the parties are always on the Group tab, wherever their token
 //    is; any other group (an encounter) only when it, or one of its members, has a token on the scene;
 //  - every party is listed there, open, its people under it, with one
@@ -9,8 +11,8 @@
 //  - a plain click on a party, or on one of its people, picks just that (shift adds, as Flash does),
 //    selects the party's token and pans to it, as Monk's TokenBar does.
 // Why: Flash's "show only PCs with a token" (on by default) drops a group when none of its MEMBERS
-// has a token, and party members ride inside the party token. While Flash builds its Group tab on a
-// wanted scene, that one setting reads false inside Flash's processGroupActor only (0.98.2 / 0.17.8:
+// has a token, and party members ride inside the party token. While Flash builds its Group tab,
+// that one setting reads false inside Flash's processGroupActor only (0.98.2 / 0.17.8:
 // it read false for every caller meanwhile, so Flash's settings window could save it off, and then
 // every group and actor in the world showed on every scene); the rows are then trimmed to groups
 // really on the scene.
@@ -26,8 +28,10 @@ const REFRESH = "flash-token-bar.refreshMenu";
 const SETTLE_MS = 300;
 
 /**
- * Shared by KG Cities and KG Realms (the same file in both). isScene(scene): this module wants its
- * parties on Flash's bar there. With both modules active, Flash is patched once.
+ * Shared by KG Cities and KG Realms (the same file in both). isScene(scene): the scenes this module
+ * cares about. Kept so both modules' calls stay the same; since 0.99.17 / 0.17.9 nothing reads it
+ * (the PCs tab default and the party rows apply on every scene). With both modules active, Flash is
+ * patched once.
  */
 export function installFlashParties({ isScene }) {
   const shared = (globalThis.__kgFlashParties ??= { scenes: [], installed: false });
@@ -36,9 +40,8 @@ export function installFlashParties({ isScene }) {
   shared.installed = true;
 
   const active = () => !!game.modules.get(FLASH)?.active;
-  const wanted = () => !!canvas?.scene && shared.scenes.some((f) => { try { return !!f(canvas.scene); } catch { return false; } });
   let forcing = 0;
-  let groupTabFor = null; // the scene the Group tab was last switched on for
+  let tabFor = null; // the scene the bar was last put back on its PCs tab for
   let timer = null;
   const refresh = () => {
     if (!active()) return;
@@ -76,8 +79,8 @@ export function installFlashParties({ isScene }) {
     proto._prepareContext = async function (options) {
       if (!canvas?.scene) return original.call(this, options);
       const scene = canvas.scene;
-      // The Group tab opens by itself on a scene with a party token; elsewhere the tab stays as left.
-      if (groupTabFor !== scene.id && wanted() && scene.tokens.some((t) => isKgParty(t.actor))) { groupTabFor = scene.id; this.currentTab = "group"; }
+      // Every scene starts on the PCs tab, on any scene; a tab the GM picks holds until the scene changes.
+      if (tabFor !== scene.id) { tabFor = scene.id; this.currentTab = "pc"; }
       if (this.currentTab !== "group") return original.call(this, options);
       // Parties start open, their people listed under them; the GM's own folding is kept as Flash keeps it.
       this.groupExpansionStates ??= {};
@@ -132,9 +135,9 @@ export function installFlashParties({ isScene }) {
     if (patch(app)) app.render();
   });
 
+  // A new scene redraws the bar, which puts it back on the PCs tab (above).
   Hooks.on("canvasReady", () => {
     if (!active()) return;
-    if (!wanted()) groupTabFor = null;
     refresh();
   });
   for (const hook of ["createToken", "deleteToken", "createActor", "deleteActor"]) Hooks.on(hook, () => refresh());

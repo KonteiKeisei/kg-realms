@@ -1,5 +1,9 @@
 # KG Realms changelog
 
+## 0.99.17: Flash Token Bar starts on PCs
+
+- Flash Token Bar 5e opens on its PCs tab on a fresh load and every time the scene changes, on every scene. Before, a scene with a party token switched it to the Groups tab. A tab you pick still holds until the next scene.
+
 ## 0.99.16: Foundry update link
 
 - Corrected the module download URL used by Foundry's updater.
