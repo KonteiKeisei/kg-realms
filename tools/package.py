@@ -15,11 +15,15 @@ import json
 import sys
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 manifest = json.loads((ROOT / "module.json").read_text(encoding="utf-8"))
 module_id = manifest["id"]
 version = manifest["version"]
+download_path = urlsplit(manifest["download"]).path
+if not download_path.endswith(f"/releases/download/v{version}/{module_id}.zip"):
+    sys.exit(f"Set module.json download to the v{version}/{module_id}.zip release before packaging.")
 
 INCLUDE = [
     "module.json",

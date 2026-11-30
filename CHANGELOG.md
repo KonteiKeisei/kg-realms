@@ -1,5 +1,9 @@
 # KG Realms changelog
 
+## 0.99.16: Foundry update link
+
+- Corrected the module download URL used by Foundry's updater.
+
 ## 0.99.15: tracker preview button
 
 - The player preview button fits its label on one line beside the Close button.
