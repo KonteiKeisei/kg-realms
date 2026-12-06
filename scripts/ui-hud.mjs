@@ -3,6 +3,7 @@ import { renderPanel } from "./panel-render.mjs";
 import { spotName, spotTitle, spotRealms } from "./map-layers.mjs";
 import {groupMembers,sceneParties,partyLabel} from './party-groups.mjs';
 import { mergeMade } from "./party-schedule.mjs";
+import { BACKUP_FLAG, withBackup, restoredJourney, worthKeeping, describeJourney } from "./journey-backups.mjs";
 import { travelRules, ruleTooltip, ruleContent, ruleParagraphs } from "./travel-rules.mjs";
 // The travel panel on a realm map, for everyone. The GM plans the route (stops on the map, pace,
 // rules, stays, encounters along the way) and starts the journey; from then the party travels
@@ -1580,7 +1581,7 @@ export class TravelHud {
       if (this.placeListFor !== all) { this.placeListFor = all; this.placeListHtml = `<datalist id="kgr-route-places">${[...new Set(all.filter((p) => !p.hidden && p.name && !(p.unnamed && !p.edited) && !["Road", "Trail"].includes(p.class)).map((p) => p.name))].sort().map((n) => `<option value="${esc(n)}"></option>`).join("")}</datalist>`; }
       return this.placeListHtml;
     };
-    const whereTo = gm && !s.waypoints.length ? `<div class="where-to"><label for="kgr-where">Where to?</label><input id="kgr-where" name="where" list="kgr-route-places" placeholder="Search for a place" autocomplete="off">${placeList()}${this.mode === "route" ? `<span>Or click a place on the map.</span>` : `<button type="button" data-act="edit"><i class="fa-solid fa-location-crosshairs"></i> Pick on the map</button>`}</div>` : "";
+    const whereTo = gm && !s.waypoints.length ? `<div class="where-to"><label for="kgr-where">Where to?</label><input id="kgr-where" name="where" list="kgr-route-places" placeholder="Search for a place" autocomplete="off">${placeList()}${this.mode === "route" ? `<span>Or click a place on the map.</span>` : `<button type="button" data-act="edit"><i class="fa-solid fa-location-crosshairs"></i> Pick on the map</button>`}</div>${this.#backups().length ? `<button type="button" data-act="restore-journey" title="Bring back a journey that was cleared or called off, with its route, encounters and progress"><i class="fa-solid fa-clock-rotate-left"></i> Restore a cleared journey</button>` : ""}` : "";
     const addHelp = `<small class="sub">A new stop goes where it adds the least distance. Drag its handle to move it.</small>`;
     const addStop = gm && s.waypoints.length && pr?.status !== "arrived" ? (this.addingStop || this.mode === "route" ? `<div class="add-stop"><label for="kgr-add-place">Add a stop</label><input id="kgr-add-place" name="add-place" list="kgr-route-places" placeholder="Search for a place" autocomplete="off">${placeList()}<span>Or click a place on the map.</span>${addHelp}${this.addingStop ? `<button type="button" data-act="add-stop">Done adding stops</button>` : ""}</div>` : `<div class="add-stop"><button type="button" data-act="add-stop"><i class="fa-solid fa-plus"></i> Add stop</button>${addHelp}</div>`) : "";
     const ground = r ? (() => { const t = r.ground.road + r.ground.trail + r.ground.offroad + r.ground.water || 1; return [["by water", r.ground.water], ["road", r.ground.road], ["trail", r.ground.trail], ["overland", r.ground.offroad]].filter(([, v]) => v / t >= 0.01).map(([k, v]) => `${Math.round(v / t * 100)}% ${k}`).join(", "); })() : "";
@@ -1737,7 +1738,7 @@ export class TravelHud {
     }
     if (p.status === "resting") return pin(position);
     const moving = p.status === "moving" || p.status === "stay";
-    const tell = !moving ? "" : p.status === "stay" ? `<p class="tell">The party sets off again when the stay ends, as time moves on.</p>` : `<p class="tell">The ${p.sailing ? "ship sails" : "party moves"} as time moves on: use the buttons below, or the calendar.</p>`;
+    const tell = !moving ? "" : p.status === "stay" ? `<p class="tell">The party sets off again when the stay ends, as time moves on.</p>` : "";
     return pin(`${position}${whereLine}${tell}${this.#controls(p)}`);
   }
 
@@ -1769,6 +1770,42 @@ export class TravelHud {
       <div class="tr-pair"><button data-act="enc-card" data-id="${esc(e.id)}" data-own="${(s.encounters ?? []).some((o) => o.id === e.id) ? 1 : ""}"><i class="fa-solid fa-id-card"></i> Open card</button>${e.pinned ? `<button data-act="enc-journal" data-uuid="${esc(e.pinned)}" title="Its pinned journal"><i class="fa-solid fa-book-open"></i> Journal</button>` : ""}</div></section>`;
   }
 
+  /** Kept journeys for this party (or the scene's one journey), newest first. */
+  #backups() {
+    const real = this.scene?.realScene ?? this.scene;
+    return real?.getFlag?.(MODULE_ID, BACKUP_FLAG)?.[this.scene?.partyId ?? "_"] ?? [];
+  }
+
+  /** Keep the journey as it is before it is cleared. False (and nothing cleared) if it could not be kept. */
+  async #backupJourney(why) {
+    const s = this.scene?.getFlag(MODULE_ID, "journey");
+    if (!worthKeeping(s)) return true;
+    try {
+      const real = this.scene.realScene ?? this.scene, key = this.scene.partyId ?? "_";
+      const all = foundry.utils.deepClone(real.getFlag(MODULE_ID, BACKUP_FLAG) ?? {});
+      all[key] = withBackup(all[key], s, { at: this.clock, why, id: foundry.utils.randomID() });
+      await real.setFlag(MODULE_ID, BACKUP_FLAG, all);
+      return true;
+    } catch (err) {
+      console.error("kg-realms | keeping the journey:", err);
+      ui.notifications.error(`KG Realms: the journey could not be kept (${err.message}), so it was not cleared.`);
+      return false;
+    }
+  }
+
+  /** Put a kept journey back (the panel has no route now). */
+  async #restoreJourney() {
+    const list = this.#backups();
+    if (!list.length) return;
+    const options = list.map((b, i) => `<label style="display:block;margin:.3em 0"><input type="radio" name="pick" value="${i}" ${i ? "" : "checked"}> ${esc(b.why)} ${esc(this.dateText(b.at))}: ${esc(b.label)}</label>`).join("");
+    const pick = await RealmDialog.prompt({ window: { title: "Restore a cleared journey" }, content: `<p>Which journey should come back? A trip under way comes back paused where the party was when it was cleared.</p>${options}`, ok: { label: "Restore", callback: (_e, button) => Number(button.form.elements.pick.value) }, rejectClose: false });
+    const entry = Number.isInteger(pick) ? list[pick] : null;
+    if (!entry) return;
+    if (worthKeeping(this.scene.getFlag(MODULE_ID, "journey")) && !await this.#backupJourney("Replaced")) return;
+    await this.save(restoredJourney(entry, this.clock), { undoable: false });
+    ui.notifications.info(`KG Realms: journey restored (${entry.label}).${entry.journey?.trip ? " It is paused: Resume travel when ready." : ""}`);
+  }
+
   /** The GM's controls while the party is on its way: the two skips, then pause. */
   /**
    * Pace and way of travel from where the party is now to the end, until changed again (0.97.4;
@@ -1792,11 +1829,18 @@ export class TravelHud {
     const blocked = !p || ["decide", "encounter", "arrived", "resting"].includes(st) || others.length > 0;
     const atSea = !!p?.sailing && !many;
     const scope = many ? " of any party" : "";
+    // The tooltips name what comes next: the encounter and the party that meets it, the party that rests first.
+    const next = (enc) => {
+      if (many && this.onSkipPreview) return this.onSkipPreview(enc);
+      if (!p || !enc) return "";
+      const e = (this.plan?.encounters ?? []).filter((x) => !x.rest && x.hour > p.hour + 1e-6).sort((a, b) => a.hour - b.hour)[0];
+      return e ? `Next encounter: ${e.name ?? "an encounter"}.` : "";
+    };
+    const tip = (enc, base) => esc([next(enc), base].filter(Boolean).join(" "));
     return `<div class="tr-pair">
-      <button type="button" data-act="skip-encounter" title="Move time on to the next encounter${scope}, making camp each night" ${blocked || !ahead ? "disabled" : ""}><i class="fa-solid fa-forward"></i> Skip to next encounter</button>
-      <button type="button" data-act="skip-rest" title="Advance to the next camp decision${scope}, stopping at encounters on the way. Camp setup and sleep have not begun" ${blocked || atSea ? "disabled" : ""}><i class="fa-solid fa-campground"></i> Skip to next camp</button></div>
+      <button type="button" data-act="skip-encounter" title="${tip(true, `Move time on to the next encounter${scope}, making camp each night.`)}" ${blocked || !ahead ? "disabled" : ""}><i class="fa-solid fa-forward"></i> Skip to next encounter</button>
+      <button type="button" data-act="skip-rest" title="${tip(false, `Advance to the next camp decision${scope}, stopping at encounters on the way.`)}" ${blocked || atSea ? "disabled" : ""}><i class="fa-solid fa-campground"></i> Skip to next camp</button></div>
       ${others.length ? `<small class="sub">${others.map((t) => esc(t.name)).join(", ")} ${others.length === 1 ? "is" : "are"} waiting (${others.map((t) => journeys[t.actor.id].now.status === "decide" ? "camp" : "encounter").join(", ")}). Open ${others.length === 1 ? "its" : "their"} tab first.</small>` : ""}
-      ${many ? `<small class="sub">With several parties the skips go to whichever party's stop comes first.</small>` : ""}
       ${atSea ? `<small class="sub">No camp while the crew sails on. The party rests aboard.</small>` : ""}
       <button type="button" data-act="stop"><i class="fa-solid fa-pause"></i> Pause travel</button>`;
   }
@@ -1945,9 +1989,11 @@ export class TravelHud {
       legModes[i] = legModes[i] === "direct" ? null : "direct";
       return this.save({ legModes });
     }
+    if (act === "restore-journey") return this.#restoreJourney();
     if (act === "clear") {
-      const ok = await RealmDialog.confirm({ window: { title: "Clear route" }, content: "<p>Clear this route, its encounters and its progress?</p>", rejectClose: false });
+      const ok = await RealmDialog.confirm({ window: { title: "Clear route" }, content: `<p>Clear this route, its encounters and its progress?</p><p><b>${esc(describeJourney(s))}</b></p><p>A copy is kept: Restore a cleared journey (on the empty travel panel) brings it back.</p>`, rejectClose: false });
       if (!ok) return;
+      if (!await this.#backupJourney("Cleared")) return;
       this.#setMode(null);
       this.selected = null;
       if (s.trip && s.now?.status !== "arrived") await this.#log("The route is cleared; the journey ends here.", { close: true, at: now });
@@ -1974,6 +2020,7 @@ export class TravelHud {
     if (act === "reset") {
       const ok = await RealmDialog.confirm({ window: { title: "Back to the start" }, content: "<p>Put the party back at the start? Game time is not changed.</p>", rejectClose: false });
       if (!ok) return;
+      if (!await this.#backupJourney("Called off")) return;
       const start = s.start;
       await this.#log("The journey is called off; the party goes back to the start.", { close: true, at: now });
       await this.save({ trip: null, start: null, now: null });

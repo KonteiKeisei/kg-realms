@@ -739,6 +739,22 @@ async function globalSkip(enc){
  }catch(err){console.warn('kg-realms | skip across parties:',err);ui.notifications.error(`KG Realms: the skip stopped: ${err.message}`);}
  finally{globalSkipping=false;}
 }
+/** The skip buttons' tooltips (several parties): the next encounter and who meets it, or who rests first. */
+function skipPreview(enc){
+ try{
+  const real=hud.scene?.realScene??travelScene();if(!real)return '';
+  const views=journeyScenes(real).filter(s=>s?.partyId&&s.getFlag(MODULE_ID,'journey')?.trip);
+  const workers=views.map(s=>s===hud.scene?hud:backgroundJourneys.get(`${s.id}:${s.partyId}`)?.hud??null);
+  if(!views.length||workers.some(w=>!w?.plan))return '';
+  const opts=w=>enc?{autoRest:w.state.rest??16,skipCamp:true}:(w===hud?{}:{skipCamp:true});
+  const want=enc?'encounter':'decide';
+  const rows=workers.map((w,i)=>{const p=w.progress(Infinity,opts(w));return p?.status===want?{id:views[i].partyId,status:p.status,since:p.since,encounter:p.encounter,i}:null;});
+  const pick=nextPartyStop(rows,game.time.worldTime)?.next;
+  if(!pick)return enc?'No party has an encounter ahead.':'No party has a camp ahead.';
+  const who=partyLabel(views[pick.i]),when=hud.dateText(pick.since);
+  return enc?`Next encounter: ${pick.encounter?.name??'an encounter'}, met by ${who}, ${when}.`:`${who} rests first, ${when}.`;
+ }catch(err){console.warn('kg-realms | skip preview:',err);return '';}
+}
 /** A lake has the weather of the land around it. Its outlines are worked out once per change to them. */
 let inlandMemo = null;
 async function biomeOrLake(world, biome, x, y, query) {
@@ -781,7 +797,7 @@ const hud = new TravelHud({
   onTravelPosition:(scene,at,ids)=>regional.syncPosition(scene,at,ids),
   openRegionalView:world=>regional.openView(world,travelScene()),
   onPartyFocus:id=>focusParty(id,travelScene()),
-  onGlobalSkip:enc=>globalSkip(enc),onCampOver:scene=>heldCampNext(scene),
+  onGlobalSkip:enc=>globalSkip(enc),onSkipPreview:enc=>skipPreview(enc),onCampOver:scene=>heldCampNext(scene),
   getBiomes:()=>current?biomesOf(travelWorld()):{},getWorld:()=>travelWorld(),discoverHazard:id=>{const ref=regional.recordRef(travelWorld(),id);return current&&discoverHazard(ref.world,ref.id);},
   onCampWorkEnded: (scene) => campWorkEnded(scene),
   getLayer: () => regional.viewLayer(layer,current?.region.world),

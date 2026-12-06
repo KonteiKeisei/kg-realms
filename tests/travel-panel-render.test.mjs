@@ -67,7 +67,7 @@ test("each state puts the right thing in the pinned part", () => {
   const pinned = (p) => { const h = draw(newHud(), p); return h.slice(h.indexOf('class="tr-pin"')); };
   assert.match(pinned(states.moving), /Pause travel[\s\S]*/);
   assert.match(pinned(states.moving), /Skip to next camp/);
-  assert.match(pinned(states.moving), /as time moves on/);
+  assert.doesNotMatch(pinned(states.moving), /as time moves on: use the buttons/);
   assert.match(pinned(states.sailing), /No camp while the crew sails on/);
   assert.match(pinned(states.town), /Stop in Wakeflow/);
   assert.match(pinned(states.encounter), /Conclude Encounter/);

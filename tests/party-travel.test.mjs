@@ -66,6 +66,16 @@ test('a skip across parties goes to the first stop of any party, and never past 
  assert.equal(nextPartyStop([{id:'a',status:'halted',since:50},null],now),null);
  assert.deepEqual(mergeMade([{rest:16},undefined,{push:true}],[{rest:8},{rest:10}]),[{rest:16},{rest:8},{push:true},{rest:10}]);
 });
+test('a cleared journey is kept, five at most, and a trip under way comes back paused from when it was cleared',async()=>{
+ const {withBackup,restoredJourney,worthKeeping,MAX_BACKUPS}=await import('../scripts/journey-backups.mjs');
+ const j={name:'',waypoints:[{name:'A'},{name:'Phandalin'}],encounters:[{id:'e1'},{id:'e2'}],trip:{departed:0,halts:[]},now:{status:'moving'}};
+ assert.equal(worthKeeping({waypoints:[],encounters:[]}),false);assert.equal(worthKeeping(j),true);
+ let list=[];for(let i=0;i<7;i++)list=withBackup(list,j,{at:i,why:'Cleared',id:'b'+i});
+ assert.equal(list.length,MAX_BACKUPS);assert.equal(list[0].id,'b6');assert.match(list[0].label,/To Phandalin, 2 stops, 2 encounters, under way/);
+ j.encounters.push({id:'later'});assert.equal(list[0].journey.encounters.length,2,'the copy does not follow later changes');
+ const back=restoredJourney(list[0],100);assert.deepEqual(back.trip.halts,[{from:6,to:null}]);assert.equal(back.encounters.length,2);
+ assert.deepEqual(restoredJourney({at:5,journey:{trip:{halts:[{from:1,to:null}]}}},9).trip.halts,[{from:1,to:null}],'already paused stays as it was');
+});
 
 test('bypassing a background encounter requires a reason and records it only on the current held encounter',async()=>{
  setup();const state={trip:{departed:0,resumed:{}},now:{status:'encounter',encounter:{id:'ambush'}}},scene=testScene(state);

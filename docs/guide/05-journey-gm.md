@@ -71,4 +71,6 @@ At Arrived:
 
 More > Back to the start returns the party to its departure position. It does not rewind world time.
 
+New journey (Clear route) and Back to the start keep a copy of the journey first, with its route, encounters and progress. The last five are kept for each party. To bring one back, click Restore a cleared journey on the empty travel panel and pick it. A trip that was under way comes back paused where the party was; click Resume travel when ready.
+
 See [Travel reference](06-travel.md), [Camp](07-camp-gm.md) or [Troubleshooting](16-troubleshooting.md). [Player journey page](05-journey-player.md). [Contents](README.md).

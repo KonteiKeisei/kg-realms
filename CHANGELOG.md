@@ -1,5 +1,10 @@
 # KG Realms changelog
 
+## 0.99.20: cleared journeys come back
+
+- Clear route and Back to the start keep a copy of the journey first (route, encounters, progress; the last five per party). Restore a cleared journey, on the empty travel panel, brings one back. A trip under way comes back paused where the party was.
+- The skip buttons' tooltips name what comes next: the next encounter and the party that meets it, and the party that rests first. The "party moves as time moves on" hint is gone.
+
 ## 0.99.19: several parties in order
 
 - Party pills in the travel panel show each member's portrait, with names on hover. The GM sees an icon on a party waiting at an encounter or at camp. Players no longer see that an encounter waits.
