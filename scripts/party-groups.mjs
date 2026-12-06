@@ -1,6 +1,7 @@
 const ID='kg-realms';
-export const groupActor = token => {const a=token?.actor??token?.document?.actor;return a?.type==='group'&&!a.getFlag?.(ID,'party')?.retired;};
-export const tokenDoc = token => token?.document ?? token;
+const isTokenDoc = token => { const Base=globalThis.foundry?.documents?.BaseToken; return !!Base && token instanceof Base; };
+export const groupActor = token => {const a=isTokenDoc(token)?token.actor:(token?.actor??token?.document?.actor);return a?.type==='group'&&!a.getFlag?.(ID,'party')?.retired;};
+export const tokenDoc = token => isTokenDoc(token) ? token : (token?.document ?? token);
 export const partyMeta = actor => actor?.getFlag?.(ID,'party') ?? actor?.flags?.[ID]?.party ?? null;
 export function groupMembers(actor) {
   const rows=actor?.system?.members;

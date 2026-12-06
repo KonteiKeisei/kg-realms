@@ -1,5 +1,9 @@
 # KG Realms changelog
 
+## 0.99.21: quieter with Midi-QOL
+
+- Fixed: with Midi-QOL 14.7, KG Realms set off a Midi-QOL deprecation warning while finding parties on a scene. It reads a token's actor the way Midi-QOL now asks, before Midi-QOL 14.9 drops the old way.
+
 ## 0.99.20: cleared journeys come back
 
 - Clear route and Back to the start keep a copy of the journey first (route, encounters, progress; the last five per party). Restore a cleared journey, on the empty travel panel, brings one back. A trip under way comes back paused where the party was.
