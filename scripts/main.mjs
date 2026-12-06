@@ -34,6 +34,7 @@ import {writeJourney} from './journey-write.mjs';
 import {writeQueue} from './write-queue.mjs';
 import {requestCoalescer} from './sync-requests.mjs';
 import {journeyKey} from './journey-state.mjs';
+import {nextPartyStop} from './party-schedule.mjs';
 import {focusedScene,partyScene,journeyScenes,sceneParties,partyLabel,partyMeta} from './party-groups.mjs';
 import {PartyManager} from './party-manager.mjs';
 import {PartyPortraits,PartyInterface} from './party-ui.mjs';
@@ -681,6 +682,63 @@ async function focusParty(id,scene=canvas.scene){
  if(!isPrimaryGM()||!sceneParties(scene).some(t=>t.actor.id===id))return;
  await syncJourney(scene,{force:true});await scene.setFlag(MODULE_ID,'partyFocus',id);
 }
+/**
+ * The party in front broke camp (0.99.19): a party whose camp was held meanwhile comes up next, so
+ * the GM makes that camp now. Its rest counts from when it stopped (TravelHud #decide).
+ */
+async function heldCampNext(scene){
+ const real=scene?.realScene;if(!isPrimaryGM()||!real||focusedScene(real)!==scene)return;
+ const journeys=real.getFlag(MODULE_ID,'partyJourneys')??{};
+ const held=sceneParties(real).filter(t=>t.actor.id!==scene.partyId&&journeys[t.actor.id]?.trip&&journeys[t.actor.id]?.now?.status==='decide').sort((a,b)=>(journeys[a.actor.id].now.since??0)-(journeys[b.actor.id].now.since??0))[0];
+ if(!held)return;
+ ui.notifications.info(`KG Realms: ${partyLabel(scene)} has broken camp. ${held.name}'s held camp is next.`);
+ await focusParty(held.actor.id,real);
+}
+/** Parties a skip is bringing up: their background encounter dialog is not shown (their tab opens instead). */
+const skipTargets=new Set();
+/**
+ * Skip to next encounter / next camp with several parties (0.99.19): every party's journey is
+ * replayed, time moves on to the stop that comes first (whichever party), and that party's tab
+ * comes up. A party already waiting (an encounter, a held camp) is brought up instead: time does
+ * not move past it. Camps a skip to the next encounter passes are made, as for one party.
+ */
+let globalSkipping=false;
+async function globalSkip(enc){
+ if(!isPrimaryGM()||globalSkipping)return;
+ globalSkipping=true;
+ try{
+  const real=hud.scene?.realScene??travelScene();if(!real)return;
+  await syncJourney(real,{force:true});
+  const views=journeyScenes(real).filter(s=>s?.partyId&&s.getFlag(MODULE_ID,'journey')?.trip);
+  const workers=views.map(s=>s===hud.scene?hud:backgroundJourneys.get(`${s.id}:${s.partyId}`)?.hud??null);
+  const missing=views.filter((_s,i)=>!workers[i]?.plan);
+  if(missing.length)return ui.notifications.warn(`KG Realms: ${missing.map(s=>partyLabel(s)).join(', ')} could not be worked out yet, so time was not moved on. Try again in a moment.`);
+  const opts=w=>enc?{autoRest:w.state.rest??16,skipCamp:true}:(w===hud?{}:{skipCamp:true});
+  const now=game.time.worldTime,label=s=>partyLabel(s);
+  // A party waiting now (an encounter, a held camp) is found by its replay to now, never one that makes camps by itself.
+  const nowRows=workers.map((w,i)=>{const p=w.progress();return p?{id:views[i].partyId,status:p.status,since:p.since,i}:null;});
+  const rows=workers.map((w,i)=>{const p=w.progress(Infinity,opts(w));return p&&(!enc||p.status==='encounter')?{id:views[i].partyId,status:p.status,since:p.since,encounter:p.encounter,camp:p.camp,i}:null;});
+  const held=nextPartyStop(nowRows,now)?.waiting,pick=held?{waiting:held}:nextPartyStop(rows,now);
+  if(!pick)return ui.notifications.info(`KG Realms: no party has ${enc?'an encounter':'a camp'} ahead.`);
+  if(pick.waiting){
+   const s=views[pick.waiting.i],what=pick.waiting.status==='decide'?'is waiting to make camp':'is waiting at an encounter';
+   ui.notifications.warn(`KG Realms: ${label(s)} ${what}. Time does not move on until it is dealt with.`);
+   if(s!==hud.scene)await focusParty(s.partyId,real);
+   return;
+  }
+  const target=pick.next,T=target.since,ts=views[target.i];
+  // Camps the parties pass on the way to T are made now (each party's own, by its own replay to T).
+  for(const w of workers){const p=w.progress(T,opts(w));if(p?.made?.length)await w.commitMade(p.made);}
+  const what=target.status==='decide'?`${label(ts)}'s camp`:target.status==='arrived'?`${label(ts)}'s arrival`:target.camp?`${label(ts)}'s camp encounter`:`${label(ts)}'s encounter`;
+  if(ts!==hud.scene)skipTargets.add(ts.partyId);
+  try{
+   const dt=Math.ceil(T-game.time.worldTime);
+   if(dt>0)await hud.advanceClock(dt,what);
+   if(ts!==hud.scene){ui.notifications.info(`KG Realms: ${label(ts)} is in front now.`);await focusParty(ts.partyId,real);}
+  }finally{setTimeout(()=>skipTargets.delete(ts.partyId),5000);}
+ }catch(err){console.warn('kg-realms | skip across parties:',err);ui.notifications.error(`KG Realms: the skip stopped: ${err.message}`);}
+ finally{globalSkipping=false;}
+}
 /** A lake has the weather of the land around it. Its outlines are worked out once per change to them. */
 let inlandMemo = null;
 async function biomeOrLake(world, biome, x, y, query) {
@@ -723,6 +781,7 @@ const hud = new TravelHud({
   onTravelPosition:(scene,at,ids)=>regional.syncPosition(scene,at,ids),
   openRegionalView:world=>regional.openView(world,travelScene()),
   onPartyFocus:id=>focusParty(id,travelScene()),
+  onGlobalSkip:enc=>globalSkip(enc),onCampOver:scene=>heldCampNext(scene),
   getBiomes:()=>current?biomesOf(travelWorld()):{},getWorld:()=>travelWorld(),discoverHazard:id=>{const ref=regional.recordRef(travelWorld(),id);return current&&discoverHazard(ref.world,ref.id);},
   onCampWorkEnded: (scene) => campWorkEnded(scene),
   getLayer: () => regional.viewLayer(layer,current?.region.world),
@@ -785,7 +844,7 @@ async function syncJourney(scene, { force = false } = {}) {
           getBiomes:()=>biomesOf(region.world),getWorld:()=>region.world,discoverHazard:id=>{const ref=regional.recordRef(region.world,id);return discoverHazard(ref.world,ref.id);},
           onCampWorkEnded: (scene) => campWorkEnded(scene),
           canSync: () => !(hud.scene===scene&&hud.el),
-          onBackgroundEncounter:(worker,p)=>backgroundEncounter(worker,p),
+          onBackgroundEncounter:(worker,p)=>backgroundEncounter(worker,p),onCampOver:scene=>heldCampNext(scene),
           openEncounter:(id,own,options)=>openCard(own?{kind:'journey',scene:scene.id,partyId:scene.partyId,id}:{kind:'encounter',...regional.recordRef(region.world,id)},options),
           getPlaces: () => entry.places, getRoutes: () => entry.routes,
           getTerrain: () => terrainFor(region.world, world), getWaterways: () => waterwaysOf(region.world), getSeason: currentSeason,
@@ -816,6 +875,8 @@ function backgroundEncounter(worker,p){
  if(backgroundNotices.has(key))return;backgroundNotices.add(key);if(backgroundNotices.size>256)backgroundNotices.delete(backgroundNotices.values().next().value);
  backgroundDialogs=backgroundDialogs.catch(()=>{}).then(async()=>{
   if(!isPrimaryGM()||!sceneParties(scene.realScene).some(t=>t.actor.id===scene.partyId)||worker.progress()?.encounter?.id!==p.encounter.id)return;
+  // Already in front (a skip across the parties brought its tab up): its own panel has it.
+  if(skipTargets.has(scene.partyId)||focusedScene(scene.realScene)===scene)return;
   const e=p.encounter,escape=foundry.utils.escapeHTML;
   const result=await RealmDialog.wait({window:{title:`${partyLabel(scene)}: encounter`},position:{width:500},rejectClose:false,
    content:`<p><strong>${escape(partyLabel(scene))}</strong> stopped at <strong>${escape(e.name??'an encounter')}</strong>.</p><p>The other party continues to use the shared clock. This party waits here until you resolve its encounter.</p><label>Reason for bypassing<textarea name="resolution" rows="3" placeholder="How was the encounter resolved?"></textarea></label>`,
@@ -823,7 +884,8 @@ function backgroundEncounter(worker,p){
    render:(_e,dialog)=>{const box=dialog.element.querySelector('[name="resolution"]'),button=dialog.element.querySelector('[data-action="bypass"]');box.addEventListener('input',()=>button.disabled=!box.value.trim());}
   });
   if(!result||!isPrimaryGM()||worker.progress()?.encounter?.id!==e.id)return;
-  if(result.run){await focusParty(scene.partyId,scene.realScene);if(!isPrimaryGM())return;await worker.openHeldEncounter(p);if(e.kind!=='town'&&e.dc!=null&&e.perception!=='passive'&&!p.camp)await worker.requestPerception(e);return;}
+  // Its tab opened, the panel in front announces the encounter (its card, the Perception request), as it was never marked told.
+  if(result.run){await focusParty(scene.partyId,scene.realScene);return;}
   if(!result.reason)return;
   if(!await bypassPartyEncounter(scene,e,result.reason,{trip:journeyKey(worker.state)}))return;
   await ChatMessage.create({content:`<p><strong>${escape(partyLabel(scene))}</strong> bypassed ${escape(e.name??'an encounter')}: ${escape(result.reason)}</p>`,whisper:ChatMessage.getWhisperRecipients?.('GM').map(u=>u.id)});
@@ -1627,6 +1689,14 @@ Hooks.on("canvasReady", () => { drawRegion(); enforceWeatherFilter(regionOf); re
 // The camp's own scene follows its journey; the encounter box and the camp view fold for combat.
 Hooks.on("updateScene", (scene, changes) => { const own = changes.flags?.[MODULE_ID]; if (own && ("journey" in own || "partyJourneys" in own) && !regionOf(canvas.scene)) refreshAwayCamp(); });
 for (const name of ["combatStart", "updateCombat", "deleteCombat"]) Hooks.on(name, (combat, changes) => { if (name === "updateCombat" && !("started" in (changes ?? {})) && !("round" in (changes ?? {}))) return; refreshEncounterBox(); if (awayCamp.worker) refreshAwayCamp(); });
+// While a fight runs on the viewed scene the scene navigation hides, so it never sits over the combat tracker (0.99.19).
+const markCombat = () => document.body?.classList.toggle("kgr-in-combat", !!game.combat?.started);
+// Block body on purpose: classList.toggle returns false outside combat, and Foundry 14 fires canvasReady
+// with Hooks.call, where a listener returning false stops every listener registered after it.
+for (const name of ["canvasReady", "createCombat", "combatStart", "updateCombat", "deleteCombat"]) Hooks.on(name, () => { markCombat(); });
+Hooks.once("ready", markCombat);
+// The party pills show each party's portraits: a new member, name or picture redraws them.
+Hooks.on("updateActor", (actor, changes) => { if (hud.el && sceneParties(hud.scene?.realScene ?? hud.scene).length > 1 && (actor.type === "group" ? "system" in changes || "name" in changes : "img" in changes || "name" in changes)) hud.render(); });
 Hooks.once("ready", () => installWeatherFilter(regionOf));
 Hooks.on("updateUser", (user, changes, _options, userId) => receiveCampMessage(user, changes, userId, (message, sender) => hud.camp.onMessage(message, sender)));
 // Explicit journey sync requests are read-only requests; only the primary GM writes state.

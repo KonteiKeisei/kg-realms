@@ -49,11 +49,22 @@ test('with Calendaria, trips run on its clock at their speed, and its own speed 
 test('selection is mandatory for a city containing multiple parties',()=>{
  const f=setup();assert.throws(()=>f.fleet.selected(f.scene),/Select one party/);canvas.tokens.controlled=[{document:f.tokens[1],actor:f.tokens[1].actor}];assert.equal(f.fleet.selected(f.scene).partyId,'g1');
 });
-test('unfocused overland parties spend scheduled rest and stays without watch decisions, but stop for encounters',()=>{
+test('unfocused overland parties hold at camp for the GM, and stop for encounters',()=>{
  const state={trip:{departed:0,decisions:[],resumed:{}},hours:8,rest:16},scene={getFlag:()=>state};gmGame({time:{worldTime:30*3600}});
- const hud=new TravelHud({headless:true,getScene:()=>scene});hud.unfocused=true;hud.plan={hours:40,encounters:[],stays:[]};const p=hud.progress();assert.equal(p.hour,14);assert.equal(p.status,'moving');assert.deepEqual(p.made,[{rest:16}]);
- hud.plan.encounters=[{id:'ambush',hour:10}];const held=hud.progress();assert.equal(held.status,'encounter');assert.equal(held.hour,10);
- hud.unfocused=false;assert.equal(hud.progress().status,'decide');
+ const hud=new TravelHud({headless:true,getScene:()=>scene});hud.unfocused=true;hud.plan={hours:40,encounters:[],stays:[]};const p=hud.progress();assert.equal(p.hour,8);assert.equal(p.status,'decide');assert.equal(p.since,8*3600);assert.deepEqual(p.made,[]);
+ // Its camp made later, from when it stopped: the rest is over by now and it has travelled on.
+ state.trip.decisions=[{rest:16,started:8*3600}];const after=hud.progress();assert.equal(after.status,'moving');assert.equal(after.hour,14);
+ state.trip.decisions=[];hud.plan.encounters=[{id:'ambush',hour:5}];const held=hud.progress();assert.equal(held.status,'encounter');assert.equal(held.hour,5);
+ hud.unfocused=false;hud.plan.encounters=[];assert.equal(hud.progress().status,'decide');
+});
+test('a skip across parties goes to the first stop of any party, and never past one that waits',async()=>{
+ const {nextPartyStop,mergeMade}=await import('../scripts/party-schedule.mjs');
+ const now=100;
+ assert.equal(nextPartyStop([{id:'a',status:'decide',since:500},{id:'b',status:'encounter',since:300},{id:'c',status:'moving',since:200}],now).next.id,'b');
+ assert.equal(nextPartyStop([{id:'a',status:'decide',since:500},{id:'b',status:'arrived',since:90}],now).next.id,'a','an arrival already past is no stop');
+ assert.equal(nextPartyStop([{id:'a',status:'decide',since:500},{id:'b',status:'decide',since:80}],now).waiting.id,'b');
+ assert.equal(nextPartyStop([{id:'a',status:'halted',since:50},null],now),null);
+ assert.deepEqual(mergeMade([{rest:16},undefined,{push:true}],[{rest:8},{rest:10}]),[{rest:16},{rest:8},{push:true},{rest:10}]);
 });
 
 test('bypassing a background encounter requires a reason and records it only on the current held encounter',async()=>{

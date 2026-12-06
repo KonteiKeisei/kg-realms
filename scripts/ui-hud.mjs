@@ -2,6 +2,7 @@ import {RealmDialog} from "./ui-theme.mjs";
 import { renderPanel } from "./panel-render.mjs";
 import { spotName, spotTitle, spotRealms } from "./map-layers.mjs";
 import {groupMembers,sceneParties,partyLabel} from './party-groups.mjs';
+import { mergeMade } from "./party-schedule.mjs";
 import { travelRules, ruleTooltip, ruleContent, ruleParagraphs } from "./travel-rules.mjs";
 // The travel panel on a realm map, for everyone. The GM plans the route (stops on the map, pace,
 // rules, stays, encounters along the way) and starts the journey; from then the party travels
@@ -952,7 +953,10 @@ export class TravelHud {
     if (!s.trip) return null;
     if (!game.user.isGM) return s.now;
     if (!this.plan) return null;
-    return replayTrip(s.trip, this.plan, now, { hoursPerDay: s.hours, ...(this.unfocused?{autoRest:s.rest,skipCamp:true}:{}), ...opts });
+    // A party not in front (several parties on the map) stops at the end of its day and waits, as the
+    // one in front does: its camp is held until the GM opens its tab (0.99.19; before, it camped by
+    // itself). Its camp encounters are the watches' to bring, and only the party in front runs watches.
+    return replayTrip(s.trip, this.plan, now, { hoursPerDay: s.hours, ...(this.unfocused?{skipCamp:true}:{}), ...opts });
   }
 
   /** Redraw for the current time, and (GM) move the party there. */
@@ -974,11 +978,32 @@ export class TravelHud {
     this.render();
   }
 
-  async advanceClock(seconds) {
+  /**
+   * Move the game clock on. An hour or more says so as it starts and once it is done (0.99.19): the
+   * tokens take a while to get there, and the time should never just be gone without a word.
+   */
+  async advanceClock(seconds, why = null) {
     if (!this.leader || seconds <= 0) return;
+    const said = seconds >= 3600;
+    const note = (text) => globalThis.ui?.notifications?.info(text);
+    if (said) note(`KG Realms: moving time on ${hrs(seconds / 3600)}${why ? ` to ${why}` : ""}...`);
     this.motionDuration = 8000;
     try { await game.time.advance(seconds); await this.tick({ force: true }); }
-    finally { this.motionDuration = null; }
+    finally {
+      this.motionDuration = null;
+      if (said) note(`KG Realms: ${hrs(seconds / 3600)} passed. It is now ${this.dateText()}.`);
+    }
+  }
+
+  /** Save the camps a replay made by itself (a skip past them), and say so in the chat. */
+  async commitMade(made) {
+    if (!made?.length || !this.leader) return;
+    const s = this.state, trip = journeyKey(s), n = made.length;
+    if (this.headless) await writeJourney(this.scene, (j) => ({ "trip.decisions": mergeMade(j?.trip?.decisions ?? [], made) }), { trip });
+    else await this.save({ trip: { ...s.trip, decisions: mergeMade(s.trip?.decisions ?? [], made) } });
+    const who = this.scene?.partyId ? partyLabel(this.scene) : "The party";
+    ChatMessage.create({ content: `<p><i class="fa-solid fa-campground"></i> ${esc(who)} makes camp ${n === 1 ? "one night" : `${n} nights`} on the way.</p>`, speaker: { alias: s.name || "Journey" } });
+    this.#log(`Time moves on: the party makes camp ${n === 1 ? "one night" : `${n} nights`} on the way.`, { at: this.clock });
   }
 
   /** The day of the journey (1 on setting off) on which travel hour `hour` falls, by the plan's schedule. */
@@ -1043,10 +1068,6 @@ export class TravelHud {
   async #syncOnce() {
     const scene = this.scene, epoch = this.lifecycleEpoch, generation = this.refreshGeneration, result = this.result, s = this.state, p = this.progress(), trip = journeyKey(s);
     if (!p || !this.result) { await this.syncBiome(); return; }
-    if(this.unfocused&&p.made?.length){
-      const decisions=[...(s.trip.decisions??[])],made=[...p.made];for(let i=0;made.length;i++){if(!decisions[i])decisions[i]=made.shift();}
-      await writeJourney(scene,()=>({'trip.decisions':decisions}),{trip});
-    }
     if(this.unfocused&&p.status==='encounter')this.onBackgroundEncounter?.(this,p);
     const valid = () => this.scene === scene && this.lifecycleEpoch === epoch && this.refreshGeneration === generation && this.result === result && this.leader && this.canSync?.() !== false && journeyKey(scene.getFlag(MODULE_ID, "journey")) === trip;
     if (!valid()) return;
@@ -1080,14 +1101,23 @@ export class TravelHud {
     // record: the stop it was already at counts as announced.
     const key = progressKey(s, p);
     const old = s.now;
+    // The party in front has broken camp: a camp held for another party comes up next (main.mjs). Only
+    // once the camp's own work is written (its scene done, no camp command running), since the camp
+    // writes to the party in front and must not land on the next one.
+    if (!this.unfocused && this.scene?.partyId && old?.status === "resting" && p.status !== "resting" && !p.camp) this.campOverPending = trip;
+    if (this.campOverPending === trip && p.status !== "resting" && !p.camp && (!s.watch?.scene || s.watch.scene.step === "done") && !this.camp.breakingCamp && !this.camp.following) {
+      this.campOverPending = null;
+      Promise.resolve(this.onCampOver?.(this.scene)).catch((err) => console.warn("kg-realms | held camp:", err));
+    } else if (this.campOverPending && (this.campOverPending !== trip || p.status === "resting")) this.campOverPending = null;
     const told = old?.told === key || (old && old.told == null && old.status === p.status && (old.encounter?.name ?? null) === (p.encounter?.name ?? null));
     if (!told && !this.asked.has(key)) {
       this.asked.add(key);
       if (this.asked.size > 128) this.asked.delete(this.asked.values().next().value);
       this.#announce(p);
-      this.#logStop(p);
+      // A held stop is logged once its tab is opened (it is announced then).
+      if (!this.#heldUntold(p)) this.#logStop(p);
     }
-    const snap = { hour: Math.round(p.hour * 100) / 100, walkFeet: this.routeFeet ?? this.speed().feet, status: p.status, sailing: !!p.sailing, until: p.until ?? null, since: p.since ?? null, night: p.night ?? null, limit: p.limit ?? null, camp: !!p.camp, campStart: p.campStart ?? null, dayHours: p.dayHours, encounter: p.encounter ? { id: p.encounter.id ?? null, ...(p.encounter.sourceId?{sourceId:p.encounter.sourceId}:{}), name: p.encounter.name, kind: p.encounter.kind ?? null } : null, told: key };
+    const snap = { hour: Math.round(p.hour * 100) / 100, walkFeet: this.routeFeet ?? this.speed().feet, status: p.status, sailing: !!p.sailing, until: p.until ?? null, since: p.since ?? null, night: p.night ?? null, limit: p.limit ?? null, camp: !!p.camp, campStart: p.campStart ?? null, dayHours: p.dayHours, encounter: p.encounter ? { id: p.encounter.id ?? null, ...(p.encounter.sourceId?{sourceId:p.encounter.sourceId}:{}), name: p.encounter.name, kind: p.encounter.kind ?? null } : null, told: this.#heldUntold(p) ? (old?.told || "") : key };
     if (valid() && snapshotNeeded(old, snap, { force })) await writeJourney(scene, () => ({ now: snap }), { trip, valid });
   }
 
@@ -1172,12 +1202,22 @@ export class TravelHud {
     await entry.update({ [`flags.${MODULE_ID}.miles`]: miles, ...(close ? { [`flags.${MODULE_ID}.closed`]: true } : {}) });
   }
 
+  /**
+   * A stop a party not in front waits at (an encounter, its camp) is not marked told: when its tab is
+   * opened the panel in front announces it then (the card, the Perception request, the camp question).
+   */
+  #heldUntold(p) { return !!this.unfocused && (p.status === "encounter" || p.status === "decide"); }
+
   #announce(p) {
     const s = this.state, where = this.#near(this.#at(p.hour));
     const say = (text, gmOnly = false) => ChatMessage.create({ content: `<p><i class="fa-solid fa-person-hiking"></i> ${text}</p>`, speaker: { alias: s.name || "Journey" }, ...(gmOnly ? { whisper: game.users.filter((u) => u.isGM).map((u) => u.id) } : {}) });
     if (p.status === "arrived") return say(`The party arrives ${where}.`);
     if (p.status === "stay") return say(`The party stays ${where} for ${hrs((p.until - p.since) / 3600)}.`);
-    if(this.unfocused)return;
+    if (this.unfocused) {
+      // Its camp is held: it waits where it stopped, and its rest counts from then once made.
+      if (p.status === "decide") ui.notifications.info(`KG Realms: ${partyLabel(this.scene)} has reached camp ${where}, ${this.dateText(p.since)}. Its camp is held until you open its tab; its rest counts from when it stopped.`);
+      return;
+    }
     if (p.status === "encounter" && p.encounter?.kind === "town") return this.#askTown(p);
     if (p.status === "encounter") {
       this.openHeldEncounter(p);
@@ -1281,7 +1321,10 @@ export class TravelHud {
   async #decide(choice) {
     const s = this.state, p = this.progress();
     if (!p || p.status !== "decide") return;
-    if (choice.rest || choice.push) choice = { ...choice, started: this.clock };
+    // With several parties a camp held while another party camped starts from when the party stopped,
+    // so both nights line up; the watches already past roll at once (0.99.19). Pushing on starts now.
+    if (choice.rest || choice.push) choice = { ...choice, started: choice.rest && this.scene?.partyId && Number.isFinite(p.since) ? Math.min(p.since, this.clock) : this.clock };
+    if (choice.rest && choice.started < this.clock - 60) ui.notifications.info(`KG Realms: this camp counts from ${this.dateText(choice.started)}, when the party stopped. Watches already past roll at once.`);
     const decisions = [...(s.trip.decisions ?? [])];
     decisions[p.stop] = choice;
     const say = (text) => ChatMessage.create({ content: `<p><i class="fa-solid fa-person-hiking"></i> ${text}</p>`, speaker: { alias: s.name || "Journey" } });
@@ -1373,7 +1416,7 @@ export class TravelHud {
     const sts = this.stops();
     const title = rulesOnly ? "Travel rules" : !gm && s.show === "progress" ? "Journey progress" : s.name || (sts.length > 1 ? `${this.stopTitle(sts[0], "Start")} to ${this.stopTitle(sts.at(-1), "End")}` : "Travel");
     const parties=sceneParties(this.scene?.realScene??this.scene);
-    const partyTabs=parties.length>1?`<nav class="kgr-party-tabs" aria-label="Travel party">${parties.map(t=>`<button data-party-focus="${esc(t.actor.id)}" class="${t.actor.id===this.scene.partyId?'on':''}" ${this.leader?'':'disabled'}>${esc(t.name)}${(this.scene.realScene??this.scene).getFlag(MODULE_ID,'partyJourneys')?.[t.actor.id]?.now?.status==='encounter'?' !':''}</button>`).join('')}</nav>`:'';
+    const partyTabs=parties.length>1?this.#partyTabs(parties):'';
     // The shell's header (ui-shell.mjs); the party pills sit under it.
     const head = shellHead({ icon: "fa-person-hiking", eyebrow: "Travel", title, lock: { attr: 'data-act="lock"', on: this.locked }, min: { attr: 'data-act="collapse"', on: this.collapsed } }) + partyTabs + this.regionalBanner(p);
     if (rulesOnly) { this.panelHtml = null; renderPanel(this.el, head + (this.collapsed ? "" : `<nav class="kgr-tabs"><button data-tab="rules" class="on">Rules</button></nav><div class="body">${this.#rulesTab()}</div>`)); this.#place(); restoreScroll(this.el, scroll); return; }
@@ -1698,6 +1741,22 @@ export class TravelHud {
     return pin(`${position}${whereLine}${tell}${this.#controls(p)}`);
   }
 
+  /**
+   * The party pills (several parties on the map): each party's name and its members' portraits, so who
+   * travels with whom shows at a glance (0.99.19). The GM also sees which party waits on them: an
+   * encounter, or a camp held until its tab is opened. Players never learn that an encounter waits.
+   */
+  #partyTabs(parties) {
+    const journeys=(this.scene.realScene??this.scene).getFlag(MODULE_ID,'partyJourneys')??{},gm=game.user.isGM,MAX=4;
+    return `<nav class="kgr-party-tabs" aria-label="Travel party">${parties.map(t=>{
+      const members=groupMembers(t.actor),shown=members.slice(0,MAX),more=members.length-shown.length,status=journeys[t.actor.id]?.now?.status;
+      const wait=!gm?'':status==='encounter'?`<i class="fa-solid fa-triangle-exclamation wait" title="Waiting at an encounter"></i>`:status==='decide'?`<i class="fa-solid fa-campground wait" title="Reached camp: waiting for you to make it"></i>`:'';
+      const faces=shown.length?`<span class="faces">${shown.map(a=>`<img src="${esc(a.img||'icons/svg/mystery-man.svg')}" alt="" title="${esc(a.name)}">`).join('')}${more>0?`<span class="more">+${more}</span>`:''}</span>`:'';
+      const who=members.map(a=>a.name).join(', ');
+      return `<button data-party-focus="${esc(t.actor.id)}" class="${t.actor.id===this.scene.partyId?'on':''}" ${this.leader?'':'disabled'} title="${esc(who?`${t.name}: ${who}`:t.name)}">${faces}<span class="name">${esc(t.name)}</span>${wait}</button>`;
+    }).join('')}</nav>`;
+  }
+
   /** The encounter the party has met: who notices it, and its card and pictures. */
   #encounterDetail(p) {
     const s = this.state, e = p.encounter, R = this.ruleText(), who = e?.dc != null ? perceptionAgainst(this.party(), e.dc, s.pace) : [];
@@ -1726,12 +1785,18 @@ export class TravelHud {
   }
 
   #controls(p) {
-    const st = p?.status, ahead = p && this.plan?.encounters.some((e) => !e.rest && e.hour > p.hour + 1e-6);
-    const blocked = !p || ["decide", "encounter", "arrived", "resting"].includes(st);
-    const atSea = !!p?.sailing;
+    const st = p?.status, many = !!this.scene?.partyId, ahead = many || (p && this.plan?.encounters.some((e) => !e.rest && e.hour > p.hour + 1e-6));
+    // Several parties: the skips go to whichever party's stop comes first, and wait for a party already waiting.
+    const journeys = many ? (this.scene.realScene ?? this.scene).getFlag(MODULE_ID, "partyJourneys") ?? {} : {};
+    const others = many ? sceneParties(this.scene.realScene ?? this.scene).filter((t) => t.actor.id !== this.scene.partyId && ["encounter", "decide"].includes(journeys[t.actor.id]?.now?.status) && journeys[t.actor.id]?.trip) : [];
+    const blocked = !p || ["decide", "encounter", "arrived", "resting"].includes(st) || others.length > 0;
+    const atSea = !!p?.sailing && !many;
+    const scope = many ? " of any party" : "";
     return `<div class="tr-pair">
-      <button type="button" data-act="skip-encounter" title="Move time on to the next encounter, making camp each night" ${blocked || !ahead ? "disabled" : ""}><i class="fa-solid fa-forward"></i> Skip to next encounter</button>
-      <button type="button" data-act="skip-rest" title="Advance to the next camp decision, stopping at encounters on the way. Camp setup and sleep have not begun" ${blocked || atSea ? "disabled" : ""}><i class="fa-solid fa-campground"></i> Skip to next camp</button></div>
+      <button type="button" data-act="skip-encounter" title="Move time on to the next encounter${scope}, making camp each night" ${blocked || !ahead ? "disabled" : ""}><i class="fa-solid fa-forward"></i> Skip to next encounter</button>
+      <button type="button" data-act="skip-rest" title="Advance to the next camp decision${scope}, stopping at encounters on the way. Camp setup and sleep have not begun" ${blocked || atSea ? "disabled" : ""}><i class="fa-solid fa-campground"></i> Skip to next camp</button></div>
+      ${others.length ? `<small class="sub">${others.map((t) => esc(t.name)).join(", ")} ${others.length === 1 ? "is" : "are"} waiting (${others.map((t) => journeys[t.actor.id].now.status === "decide" ? "camp" : "encounter").join(", ")}). Open ${others.length === 1 ? "its" : "their"} tab first.</small>` : ""}
+      ${many ? `<small class="sub">With several parties the skips go to whichever party's stop comes first.</small>` : ""}
       ${atSea ? `<small class="sub">No camp while the crew sails on. The party rests aboard.</small>` : ""}
       <button type="button" data-act="stop"><i class="fa-solid fa-pause"></i> Pause travel</button>`;
   }
@@ -1953,17 +2018,14 @@ export class TravelHud {
       const enc = act === "skip-encounter";
       // Stopped: set off again first, from now.
       if (this.progress()?.status === "halted") await this.save({ trip: { ...s.trip, halts: (s.trip.halts ?? []).map((h) => (h.to == null ? { ...h, to: now } : h)) } });
+      // Several parties: time moves on to whichever party's stop comes first (main.mjs).
+      if (this.scene?.partyId && this.onGlobalSkip) return this.onGlobalSkip(enc);
       // Camp encounters are left to the camp scene's watches: Next encounter goes to the next on the road.
       const p = this.progress(Infinity, enc ? { autoRest: s.rest, skipCamp: true } : {});
       if (!p) return;
-      if (p.made?.length) {
-        const t = this.state.trip;
-        await this.save({ trip: { ...t, decisions: [...(t.decisions ?? []), ...p.made] } });
-        ChatMessage.create({ content: `<p><i class="fa-solid fa-campground"></i> The party makes camp ${p.made.length === 1 ? "one night" : `${p.made.length} nights`} on the way.</p>`, speaker: { alias: s.name || "Journey" } });
-        this.#log(`Time moves on: the party makes camp ${p.made.length === 1 ? "one night" : `${p.made.length} nights`} on the way.`, { at: now });
-      }
+      if (p.made?.length) await this.commitMade(p.made);
       const dt = p.since - now;
-      if (dt > 0) await this.advanceClock(Math.ceil(dt));
+      if (dt > 0) await this.advanceClock(Math.ceil(dt), enc ? "the next encounter" : "the next camp");
     }
   }
 

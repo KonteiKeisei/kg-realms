@@ -1662,6 +1662,15 @@ body.kgr-theme-holy .kgr-ui { --kgr-fatigue: #a24c0b; }
 .kgr-ui .kgr-party-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 12px 0; margin: 0; border: 0; background: transparent; }
 .kgr-ui .kgr-party-tabs > button { flex: 0 0 auto; width: auto; height: 28px; min-height: 28px; margin: 0; padding: 0 10px; border: 1px solid var(--kgr-line); border-radius: 999px; background: transparent; color: var(--kgr-muted-2); font: inherit; font-size: 12px; font-weight: 600; }
 .kgr-ui .kgr-party-tabs > button.on { border-color: var(--kgr-accent); color: var(--kgr-gold-text); background: var(--kgr-accent-soft); }
+.kgr-ui .kgr-party-tabs > button { display: inline-flex; align-items: center; gap: 6px; padding-left: 4px; }
+.kgr-ui .kgr-party-tabs > button:not(:has(.faces)) { padding-left: 10px; }
+.kgr-ui .kgr-party-tabs .faces { display: inline-flex; align-items: center; }
+.kgr-ui .kgr-party-tabs .faces img { width: 20px; height: 20px; flex: 0 0 20px; margin: 0 0 0 -6px; border: 1px solid var(--kgr-line-2); border-radius: 50%; object-fit: cover; object-position: top; background: var(--kgr-surface-2); }
+.kgr-ui .kgr-party-tabs .faces img:first-child { margin-left: 0; }
+.kgr-ui .kgr-party-tabs .faces .more { margin-left: 2px; font-size: 10px; opacity: 0.8; }
+.kgr-ui .kgr-party-tabs .wait { font-size: 11px; color: var(--kgr-gold-text); }
+/* The way back between scenes stays out of the combat tracker's way while a fight runs (0.99.19). */
+body.kgr-in-combat .kgr-backbar { display: none; }
 
 /* Sections: a header with a count, folding its content. */
 .kgr-ui .kgr-sh-sec { display: flex; flex-direction: column; gap: 6px; }

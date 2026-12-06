@@ -46,6 +46,16 @@ Skip to next camp advances to the next camp decision and stops at intervening en
 
 Skip to next encounter advances toward the next road encounter, accounting for nights. It is different from the interactive camp workflow.
 
+Time moved on by an hour or more says so when it starts and when it ends, with the new date and time.
+
+## Several parties
+
+With more than one party on the map, each party has a pill under the panel's header with its members' portraits. Hover a pill to see who is in that party. The GM also sees an icon on a party that is waiting, at an encounter or at camp.
+
+The two skips work across all parties. They move time on to whichever party's encounter or camp comes first, and bring that party's tab up. While any party is waiting, the skips stay off until you open its tab and deal with it.
+
+Only the party in front runs a camp with watches. A party that reaches camp while you run another party's camp waits there, and its camp is held. When the party in front breaks camp, the held party comes up next. Its rest counts from the hour it stopped, so both nights line up. Once you finish its setup, watches whose hours already passed roll at once, and a watch that brings an encounter still stops there for you.
+
 ## Pause and resume
 
 Click Pause travel to halt movement. World time can still pass. Click Resume travel when ready to continue.

@@ -1,5 +1,15 @@
 # KG Realms changelog
 
+## 0.99.19: several parties in order
+
+- Party pills in the travel panel show each member's portrait, with names on hover. The GM sees an icon on a party waiting at an encounter or at camp. Players no longer see that an encounter waits.
+- Skip to next encounter and Skip to next camp work across every party: time moves on to whichever party's stop comes first, and that party's tab comes up. While a party waits, the skips stay off and say which one.
+- A party not in front no longer makes camp by itself. It stops at camp and waits, and the GM is told. When the party in front breaks camp, the held camp comes up next, counted from the hour that party stopped. Watches already past roll at once.
+- Moving time on an hour or more says so when it starts and when it ends.
+- Choosing Run encounter from another party's encounter notice opens its tab, and its card and Perception request come from there once.
+- The scene navigation bar hides while combat runs, so it no longer covers the combat tracker.
+- Fixed: outside combat, KG Realms stopped other modules from seeing that a scene had finished loading on Foundry 14 (FXMaster region filters, Monk's Active Tiles, Sequencer and more).
+
 ## 0.99.18: Foundry 14
 
 - Marked compatible with Foundry 14, after a review against Foundry 14.371 and dnd5e 6.1. Foundry 13.351 still works.
