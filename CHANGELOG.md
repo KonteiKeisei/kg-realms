@@ -1,5 +1,9 @@
 # KG Realms changelog
 
+## 0.99.22: Calendaria companion settings
+
+- Companion setup lists unavailable Calendaria settings in its review dialog. Apply the supported settings or keep your current settings to finish setup without a recurring startup error.
+
 ## 0.99.21: quieter with Midi-QOL
 
 - Fixed: with Midi-QOL 14.7, KG Realms set off a Midi-QOL deprecation warning while finding parties on a scene. It reads a token's actor the way Midi-QOL now asks, before Midi-QOL 14.9 drops the old way.

@@ -108,24 +108,24 @@ async function importConfiguration(world){
   const engine=previous.engine?{}:profile.engine??{},calendar=previous.calendaria||!calendarReady?{}:{...profile.calendaria?.settings,...profile.calendariaTechnical};
   const switchCalendar=!!(calendarReady&&world.calendar&&calendar.activeCalendar&&globalThis.CALENDARIA.managers.CalendarManager.getActiveCalendar()?.metadata?.id!==calendar.activeCalendar);
   const unavailable=Object.keys(calendar).filter(key=>key!=='activeCalendar'&&!game.settings.settings?.has(`calendaria.${key}`));
-  if(unavailable.length)throw Error(`${world.title}: this Calendaria version cannot restore ${unavailable.join(', ')}. Update Calendaria before importing its settings.`);
   const entries=[...Object.entries(engine).filter(([key])=>ENGINE_KEYS.includes(key)).map(([key,value])=>({namespace:ID,key,value})),
     ...Object.entries(calendar).filter(([key])=>key!=='activeCalendar').map(([key,value])=>({namespace:'calendaria',key,value}))]
     .filter(entry=>game.settings.settings?.has(`${entry.namespace}.${entry.key}`));
   const changed=entries.filter(e=>JSON.stringify(game.settings.get(e.namespace,e.key))!==JSON.stringify(e.value));
-  if(!changed.length&&!switchCalendar){
+  if(!changed.length&&!switchCalendar&&!unavailable.length){
     state[world.module]={...previous,engine:true,calendaria:calendarReady||!profile.calendaria};await game.settings.set(ID,STATE,state);
     if(calendarReady&&profile.calendaria)await game.settings.set(ID,RECOMMENDATIONS,'imported');return;
   }
   const labels=changed.map(e=>{const config=game.settings.settings.get(`${e.namespace}.${e.key}`);return game.i18n?.localize?.(config?.name??e.key)??e.key;});
   if(switchCalendar)labels.push('Active calendar');
+  const unavailableNotice=unavailable.length?`<details open><summary>Settings unavailable in this Calendaria version</summary><p>These settings will be skipped.</p><ul>${unavailable.map(key=>`<li>${esc(key)}</li>`).join('')}</ul></details>`:'';
   const result=await RealmDialog.wait({window:{title:`${world.title}: world settings`},position:{width:620},rejectClose:false,
-    content:`<p>This companion includes ${changed.length+(switchCalendar?1:0)} settings that differ from this world. Apply its carriage audio, travel configuration and available Calendaria settings?${switchCalendar?' This also selects the companion calendar.':''}</p><p>Calendaria settings come from its native Export Settings file. This is a one-time import. Later changes you make are kept.</p><details><summary>Settings to change</summary><ul>${labels.map(label=>`<li>${esc(label)}</li>`).join('')}</ul></details>${profile.calendaria&&!calendarReady?'<p>Enable Calendaria to import its settings later.</p>':''}`,
+    content:`<p>This companion includes ${labels.length} available settings that differ from this world. Apply its carriage audio, travel configuration and available Calendaria settings?${switchCalendar?' This also selects the companion calendar.':''}</p><p>Calendaria settings come from its native Export Settings file. This is a one-time import. Later changes you make are kept.</p>${labels.length?`<details><summary>Settings to change</summary><ul>${labels.map(label=>`<li>${esc(label)}</li>`).join('')}</ul></details>`:''}${unavailableNotice}${profile.calendaria&&!calendarReady?'<p>Enable Calendaria to import its settings later.</p>':''}`,
     buttons:[{action:'apply',label:'Apply companion settings',default:true,callback:()=>true},{action:'later',label:'Maybe later',callback:()=>null},{action:'keep',label:'Keep my settings',callback:()=>false}]});
   if(result===null||result===undefined){laterProfiles.add(world.module);recommendationLater=true;return;}
   if(result===false){state[world.module]={kept:true};await game.settings.set(ID,STATE,state);await game.settings.set(ID,RECOMMENDATIONS,'kept');return;}
   const calendarBackup=switchCalendar?['activeCalendar','customCalendars','defaultOverrides'].filter(key=>game.settings.settings?.has(`calendaria.${key}`)).map(key=>({namespace:'calendaria',key})):[];
-  await backupSettings([...changed,...calendarBackup],world.title);
+  if(changed.length||calendarBackup.length)await backupSettings([...changed,...calendarBackup],world.title);
   let needReload=false;
   if(switchCalendar){const {applyModuleCalendars}=await import('./homebrew/export.mjs');const result=await applyModuleCalendars({worldId:world.id,force:true,reload:false});if(result?.failed)throw Error(`${world.title}: the companion calendar could not be restored.`);needReload=!!result?.needReload;}
   for(const entry of changed)await game.settings.set(entry.namespace,entry.key,clone(entry.value));

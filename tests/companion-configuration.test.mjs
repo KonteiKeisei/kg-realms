@@ -62,9 +62,18 @@ test('Later and player access do not change settings or import a companion confi
   game.user={id:'player',isGM:false};await applyCompanionConfigurations();assert.equal(f.dialogs.length,1);
 });
 
-test('an older Calendaria cannot silently mark unsupported exported settings as restored',async()=>{
-  const f=fixture({profile:{schema:1,engine:{cityCarriageSound:'authored.ogg'},calendaria:{settings:{unavailableSetting:true}}}});
-  await applyCompanionConfigurations();assert.equal(f.state.get('kg-realms.cityCarriageSound'),'');assert.equal(f.state.get('kg-realms.companionConfiguration')['configuration-test'],undefined);assert.ok(f.errors.some(message=>/Update Calendaria/.test(message)));assert.equal(f.dialogs.length,0);
+test('unavailable Calendaria settings are listed for review and do not block the remaining settings',async()=>{
+  const f=fixture({profile:{schema:1,engine:{cityCarriageSound:'authored.ogg'},calendaria:{settings:{customWeatherPresets:[{name:'Storm'}],themeMode:'custom',forceTheme:true}}}});
+  await applyCompanionConfigurations();
+  assert.match(f.dialogs[0].content,/These settings will be skipped/);
+  assert.match(f.dialogs[0].content,/themeMode/);
+  assert.match(f.dialogs[0].content,/forceTheme/);
+  assert.equal(f.state.get('kg-realms.cityCarriageSound'),'authored.ogg');
+  assert.deepEqual(f.state.get('calendaria.customWeatherPresets'),[{name:'Storm'}]);
+  assert.ok(!f.writes.some(([,key])=>['themeMode','forceTheme'].includes(key)));
+  assert.equal(f.errors.length,0);
+  registerCompanionConfigurations();f.hooks.get('calendaria.ready')();
+  await applyCompanionConfigurations();assert.equal(f.dialogs.length,1);
 });
 
 test('carriage settings work without Calendaria and its profile can be imported after enabling it',async()=>{
