@@ -106,6 +106,26 @@ test('regional view projects the same journey both ways and continues to use the
   const pixel=latLonToScene(view.frame,ll[1],ll[0]);near(pixel.x,300);near(pixel.y,300);const back=sceneToLatLon(view.frame,pixel);near(back.lon,ll[0]);near(back.lat,ll[1]);assert.equal(view.placeAt(), 'bryn');assert.equal(service.rootScene(scene),owner);
 });
 
+test('a regional view clips draft connectors and projects only the marks inside the map', () => {
+  gmGame();
+  const { parent, data, link, root, child } = fixture();
+  game.settings.get = (_m, k) => k === 'regionalMaps' ? { dale: link } : '';
+  const service = new RegionalMaps({});
+  service.indexes = { realm: parent, dale: data };
+  let drawn;
+  const view = service.viewLayer({ setJourneyMarks: (...args) => { drawn = args; } }, 'dale');
+  const inside = root.toLonLat(115, 115), outside = root.toLonLat(20, 115);
+  view.setJourneyMarks([{ at: inside, label: '1' }, { at: outside, label: '2' }], [[outside, inside]]);
+  assert.deepEqual(drawn[0].map(m => m.label), ['1']);
+  const expected = child.toLonLat(150, 150);
+  near(drawn[0][0].at[0], expected[0]);
+  near(drawn[0][0].at[1], expected[1]);
+  assert.equal(drawn[1].length, 1);
+  near(drawn[1][0].at(-1)[0], expected[0]);
+  near(drawn[1][0].at(-1)[1], expected[1]);
+  assert.notDeepEqual(drawn[1][0][0], outside);
+});
+
 test('regional encounters use native circular reach even when the parent projection is stretched',()=>{
   gmGame();const {parent,data,link,root,child}=fixture();game.settings.get=(_m,k)=>k==='regionalMaps'?{dale:link}:'';const service=new RegionalMaps({});service.indexes={realm:parent,dale:data};
   const ll=child.toLonLat(150,150),records=w=>w==='dale'?{test:{name:'Regional encounter',lon:ll[0],lat:ll[1],radius:1}}:{};

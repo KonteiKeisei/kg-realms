@@ -107,11 +107,33 @@ export class RealmLayer {
     this.journey = [coords, marks, wet, parts];
     this.onJourneyChanged?.(parts?null:coords);
     this.#apply("journey", (map) => {
-      const [line, marks, water, segments] = this.journey;
+      const [line, , water, segments] = this.journey;
       map.setGlobalStateProperty?.('gm',!!globalThis.game?.user?.isGM);
       map.getSource("journey")?.setData({ type: "FeatureCollection", features: segments?segments.flatMap(s=>journeyFeatures(s.coords,s.wet)):journeyFeatures(line, water) });
-      map.getSource("journey-camps")?.setData({ type: "FeatureCollection", features: (marks ?? []).filter(c=>c.kind!=='encounter'||globalThis.game?.user?.isGM).map((c) => ({ type: "Feature", properties: { label: c.label ?? "", name: c.name ?? "", kind: c.kind ?? "camp", selected: !!c.selected,cardKey:c.kind==='encounter'?c.cardKey??'':'' }, geometry: { type: "Point", coordinates: c.at } })) });
     });
+    this.setJourneyMarks(marks);
+  }
+
+  /** Update the markers and any draft connectors without resending the calculated path. */
+  setJourneyMarks(marks, preview = []) {
+    this.journeyOverlay = { marks, preview };
+    this.#apply("journey-camps", (map) => {
+      const gm = !!globalThis.game?.user?.isGM;
+      const overlay = this.journeyOverlay;
+      const features = overlay.marks.filter((c) => c.kind !== "encounter" || gm)
+        .map((c) => ({ type: "Feature", properties: { label: c.label ?? "", name: c.name ?? "", kind: c.kind ?? "camp", selected: !!c.selected, cardKey: c.kind === "encounter" ? c.cardKey ?? "" : "" }, geometry: { type: "Point", coordinates: c.at } }));
+      if (gm) for (const coords of overlay.preview) {
+        features.push({ type: "Feature", properties: { kind: "preview" }, geometry: { type: "LineString", coordinates: coords } });
+      }
+      map.getSource("journey-camps")?.setData({ type: "FeatureCollection", features });
+    });
+  }
+
+  #restoreJourney() {
+    const base = this.journey, overlay = this.journeyOverlay;
+    if (!base) return;
+    this.setJourney(...base);
+    if (overlay && overlay.marks !== base[1]) this.setJourneyMarks(overlay.marks, overlay.preview);
   }
 
   /** Filter again here so callers cannot put GM encounter dots into player map sources. */
@@ -257,7 +279,7 @@ export class RealmLayer {
     // A new style starts with empty overlays: put the roads, route and encounters back.
     this.journeyKey = this.biomesKey = null;
     if (this.routes) this.setRoutes(this.routes);
-    if (this.journey) this.setJourney(...this.journey);
+    this.#restoreJourney();
     if (this.encounters) this.setEncounters(this.encounters);
     if (this.waterways) this.setWaterways(...this.waterways);
     if (this.riverNames) this.setRiverNames(this.riverNames);
@@ -276,7 +298,7 @@ export class RealmLayer {
     this.#whenLoaded((m)=>{if(m===this.map)this.#mountTerrain();m.setGlobalStateProperty('editing',this.editing);m.setGlobalStateProperty('gm',!!globalThis.game?.user?.isGM);});
     this.journeyKey=this.biomesKey=null;
     if(this.routes)this.setRoutes(this.routes);
-    if(this.journey)this.setJourney(...this.journey);
+    this.#restoreJourney();
     if(this.encounters)this.setEncounters(this.encounters);
     if(this.waterways)this.setWaterways(...this.waterways);
     if(this.riverNames)this.setRiverNames(this.riverNames);

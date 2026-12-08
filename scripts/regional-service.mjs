@@ -142,12 +142,16 @@ export class RegionalMaps {
     const link=this.links[world];if(!link)return layer;
     const parent=sourceProjection(this.indexes[link.parent].sourceMap),region=sourceProjection(this.indexes[world].sourceMap),t=affine(link.anchors);
     const toView=(lon,lat)=>region.toLonLat(...t.toRegion(parent.toSource(lon,lat))),fromView=(lon,lat)=>parent.toLonLat(...t.toParent(region.toSource(lon,lat)));
+    const visibleMarks = (marks) => (marks ?? []).filter(m=>{const q=t.toRegion(parent.toSource(...m.at));return pointInBiome(m.at,link.footprint)&&q[0]>=0&&q[1]>=0&&q[0]<=region.sourceMap.width&&q[1]<=region.sourceMap.height;}).map(m=>({...m,at:toView(...m.at)}));
     return new Proxy(layer,{get(target,key){
       if(key==='frame')return {project:(lat,lon)=>{const p=toView(lon,lat);return latLonToScene(target.frame,p[1],p[0]);},unproject:p=>{const v=sceneToLatLon(target.frame,p),q=fromView(v.lon,v.lat);return {lon:q[0],lat:q[1]};}};
       if(key==='setJourney')return(path,marks,wet,sourceParts)=>{
         const parts=sourceParts?sourceParts.flatMap(s=>regionalJourneyParts(s.coords,s.wet,link,parent.sourceMap,region.sourceMap)):regionalJourneyParts(path,wet,link,parent.sourceMap,region.sourceMap);
-        const visible=marks?.filter(m=>{const q=t.toRegion(parent.toSource(...m.at));return pointInBiome(m.at,link.footprint)&&q[0]>=0&&q[1]>=0&&q[0]<=region.sourceMap.width&&q[1]<=region.sourceMap.height;}).map(m=>({...m,at:toView(...m.at)}));
-        return target.setJourney(null,visible??[],null,parts);
+        return target.setJourney(null,visibleMarks(marks),null,parts);
+      };
+      if(key==='setJourneyMarks')return(marks,preview=[])=>{
+        const lines = preview.flatMap(coords=>regionalJourneyParts(coords,null,link,parent.sourceMap,region.sourceMap)).map(part=>part.coords);
+        return target.setJourneyMarks(visibleMarks(marks),lines);
       };
       if(key==='toScreen')return(lon,lat)=>target.toScreen(...toView(lon,lat));
       if(key==='fromScreen')return(...args)=>{const p=target.fromScreen(...args);return p?fromView(...p):p;};

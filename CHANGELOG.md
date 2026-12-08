@@ -1,5 +1,24 @@
 # KG Realms changelog
 
+## 0.99.26: Compendium NPC drops
+
+- Drag an NPC directly from an actor compendium or compendium search onto a party sheet. KG Realms accepts the drag before the sheet processes it and imports the NPC if the world needs a copy.
+
+## 0.99.25: Add NPCs to parties
+
+- Add NPCs to either the main party or a split party by dropping a world NPC, a scene token, or a compendium NPC on the Members tab. The party sheet menu also has an Add NPC picker for world actors.
+
+## 0.99.24: Realm party splits
+
+- Parties split on a realm map start at the same location. Parties split while away also share the same starting point when they return to the realm map.
+- Merge party accepts drags from member portraits. Double-click a card to move it, or use the arrow keys to move the selection.
+- Drag members between split party sheets or reorder them in a sheet. Use Place Party Token in the Actors sidebar to replace a deleted realm token.
+
+## 0.99.23: Faster route editing
+
+- Numbered stops, route points, camps, and encounters stay visible while you drag. The route stays on the map while a dashed line shows where the selected point connects.
+- Route edits recalculate after a short pause. Finish route applies pending changes immediately. Inserting a route point and dragging it into place are one undo step.
+
 ## 0.99.22: Calendaria companion settings
 
 - Companion setup lists unavailable Calendaria settings in its review dialog. Apply the supported settings or keep your current settings to finish setup without a recurring startup error.

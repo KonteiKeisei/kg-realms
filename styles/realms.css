@@ -1621,6 +1621,9 @@ body.kgr-theme-holy .kgr-ui { --kgr-fatigue: #a24c0b; }
 .kgr-party-members .kgr-party-card.selected { border-color: var(--kgr-accent); background: var(--kgr-accent-soft); box-shadow: inset 0 0 0 1px var(--kgr-accent); }
 .kgr-party-members .kgr-party-card:focus-visible { outline: 2px solid var(--kgr-accent); outline-offset: 1px; }
 .kgr-party-members .kgr-party-card img { width: 32px; height: 32px; border: 0; border-radius: 50%; object-fit: cover; flex: 0 0 auto; }
+[data-kgr-party-sheet] :is(.member, .group-member)[data-uuid] img { -webkit-user-drag: none; }
+[data-kgr-actor-pack] .directory-item[data-entry-id] img,
+[data-document-match][data-type="Actor"][data-uuid] img { -webkit-user-drag: none; }
 .kgr-party-members .kgr-party-card span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .kgr-party-grip { flex: 0 0 auto; color: var(--kgr-muted-2); font-size: 14px; }
 /* ================================================================== The panel shell (0.65)

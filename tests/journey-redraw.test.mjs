@@ -29,6 +29,20 @@ test("a moved party marker or a different line updates the map", () => {
   assert.equal(writes.length, 6);
 });
 
+test("the route drag overlay updates only the marker source, and stays private", () => {
+  const { layer, writes, glows } = setup();
+  layer.setJourney(line, marks(1));
+  layer.setJourneyMarks(marks(1.5), [[[0, 0], [1.5, 1], [2, 1]]]);
+  assert.equal(writes.at(-1)[0], "journey-camps");
+  assert.equal(writes.at(-1)[1].features.at(-1).geometry.type, "LineString");
+  assert.equal(writes.filter(([id]) => id === "journey").length, 1);
+  assert.equal(glows(), 1);
+
+  game.user.isGM = false;
+  layer.setJourneyMarks(marks(1.5), [[[0, 0], [1, 1]]]);
+  assert.deepEqual(writes.at(-1)[1].features.map(f => f.properties.kind), ["here"]);
+});
+
 test("losing GM status redraws without the encounter markers", () => {
   const { layer, writes } = setup(true);
   layer.setJourney(line, marks(1));

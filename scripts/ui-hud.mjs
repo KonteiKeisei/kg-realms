@@ -19,6 +19,7 @@ import { buildSea, planSea, VESSELS, automaticPort, terrainHarbours, portForStop
 import { assetStrip, assetDrag, openPinned, openDoc } from "./place-card.mjs";
 import { CampPanel, showDC } from "./ui-camp.mjs";
 import { onCanvas, RightClick } from "./canvas-input.mjs";
+import { EditorFrame } from "./editor-frame.mjs";
 import { applyHeight, heightGrip } from "./float-panel.mjs";
 import { editBar, uiBounds } from "./ui-editbar.mjs";
 import { selectPartyTokens } from "./party-token.mjs";
@@ -37,6 +38,7 @@ import { partyFavoredBiomes } from "./favored-terrain.mjs";
 import { isRiverHazard, isHazard } from "./river-hazards.mjs";
 
 const MODULE_ID = "kg-realms";
+const ROUTE_EDIT_DELAY = 400;
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 /**
  * How encumbered a character is, else "": the system's own encumbrance conditions (dnd5e, with its
@@ -108,7 +110,8 @@ export class TravelHud {
     this.asked = new Set();
     this.camp = new CampPanel(this);
     this.right = new RightClick();
-    this.handlers = { pointerdown: (e) => this.#down(e), pointermove: (e) => this.#move(e), pointerup: (e) => this.#up(e), contextmenu: (e) => { if (this.mode) e.preventDefault(); } };
+    this.routePreview = new EditorFrame(() => this.#drawRoutePreview());
+    this.handlers = { pointerdown: (e) => this.#down(e), pointermove: (e) => this.#move(e), pointerup: (e) => this.#up(e), pointercancel: (e) => this.#cancelRouteDrag(e), contextmenu: (e) => { if (this.mode) e.preventDefault(); } };
   }
 
   get sourceMap() { return this.getSourceMap?.() ?? SOURCE_MAP; }
@@ -126,7 +129,7 @@ export class TravelHud {
   }
 
   /** Leave route or encounter editing (the map editor is opening). */
-  stopEditing() { if (!this.mode) return; this.#setMode(null); this.render(); }
+  stopEditing() { if (!this.mode) return; const finished = this.#setMode(null); this.render(); return finished; }
 
   /** Pause travel rendering while a map tool owns the canvas. */
   suspend(on, { keepVisible = false } = {}) {
@@ -157,6 +160,7 @@ export class TravelHud {
 
   async save(changes, { undoable = true, scene = this.scene, expectedTrip = journeyKey(this.state), expectedCamp = undefined } = {}) {
     if (!this.leader || !scene) return;
+    if (this.routeFinishing && this.publishingRoute === scene) await this.routeFinishing;
     const routeOnly = Object.keys(changes).every((k) => ROUTE_KEYS.includes(k));
     // Anything else (setting off, ending the journey) goes out with the route as edited so far.
     if (this.draft && !routeOnly) await this.#publishDraft();
@@ -166,7 +170,7 @@ export class TravelHud {
     // the legs behind keep what they were travelled with (0.97.3).
     let frozeTravel = false;
     if (scene === this.scene && state.trip && !("trip" in changes) && !("start" in changes) && TRAVEL_KEYS.some((k) => k in changes)) {
-      const where = this.#whereNow();
+      const where = this.#routeEditPosition();
       if (where) {
         const kept = freezeTravel(state, changes, where);
         if (kept.frozen) {
@@ -182,12 +186,13 @@ export class TravelHud {
     }
     // During a journey, the way already travelled can't change (0.96.7).
     if (!frozeTravel && scene === this.scene && state.trip && !("trip" in changes) && !("start" in changes) && ["waypoints", ...LEG_KEYS].some((k) => k in changes)) {
-      const where = this.#whereNow();
+      const where = this.#routeEditPosition();
       if (where) {
         const kept = keepTravelled(state, changes, where);
         if (kept.refused) { ui.notifications.warn("KG Realms: the party has already travelled that part of the route. Only the way ahead can change."); this.draw?.(); this.render?.(); return; }
         if (kept.pinned) {
           changes = kept.changes;
+          if (this.mode === "route" && routeOnly) this.routeEditPin = where.cur;
           if (this.selected != null && this.selected >= where.cur) this.selected += 1;
           if (this.drag && this.drag.i >= where.cur) this.drag.i += 1;
           ui.notifications.info("KG Realms: a stop now marks where the party is, so the way already travelled stays as it was.");
@@ -207,18 +212,45 @@ export class TravelHud {
     if (this.mode && routeOnly && scene === this.scene) {
       this.draft = { ...(this.draft ?? {}), ...changes };
       this.draftScene = scene; this.draftTrip = expectedTrip;
+      if (this.mode === "route") {
+        this.routePlanDirty = true;
+        this.refreshGeneration = (this.refreshGeneration ?? 0) + 1;
+        this.#scheduleRouteRefresh();
+        this.draw({ markersOnly: true });
+        this.render();
+        return;
+      }
       return this.refresh();
     }
     await writeJourney(scene, () => changes, { trip: expectedTrip, campId: expectedCamp });
   }
 
   /** Send the route edits held on this client to the scene, for everyone. */
-  async #publishDraft() {
+  async #publishDraft({ finishingRoute = false } = {}) {
     const draft = this.draft, scene = this.draftScene, trip = this.draftTrip;
-    this.draft = this.draftScene = this.draftTrip = null;
-    if (!draft || !scene) return;
-    try { await writeJourney(scene, () => draft, { trip }); }
-    catch (err) { console.error("kg-realms | saving the route:", err); ui.notifications.error(`KG Realms: the route edits were not saved: ${err.message}`); }
+    if (!draft || !scene) return true;
+    const patch = { ...draft };
+    if (finishingRoute) {
+      this.publishingRoute = scene;
+      if (trip && scene === this.scene && !this.routePlanDirty && this.result && this.canSync?.() !== false && this.plannedRouteKey === this.#planKey(this.state)) {
+        patch.sharedPlan = { key: this.plannedRouteKey, json: JSON.stringify(this.result) };
+        if (this.regionalSnapshot) patch["trip.regionalPlan"] = this.regionalSnapshot;
+      }
+    } else this.draft = this.draftScene = this.draftTrip = null;
+    try { await writeJourney(scene, () => patch, { trip }); return true; }
+    catch (err) { console.error("kg-realms | saving the route:", err); ui.notifications.error(`KG Realms: the route edits were not saved: ${err.message}`); return false; }
+    finally {
+      if (finishingRoute) {
+        if (this.draft === draft) this.draft = this.draftScene = this.draftTrip = null;
+        if (this.publishingRoute === scene) this.publishingRoute = null;
+      }
+    }
+  }
+
+  #routeEditPosition() {
+    // The old track still draws while the draft waits for planning. Its current leg now ends at the
+    // draft's pin, so further edits must start on the following leg.
+    return this.routeEditPin == null ? this.#whereNow() : { cur: this.routeEditPin + 1, mid: false, pin: null };
   }
 
   /**
@@ -264,6 +296,8 @@ export class TravelHud {
   async undo() {
     const prev = this.history?.pop();
     if (!prev) return ui.notifications.info("KG Realms: nothing to undo on this route.");
+    this.#cancelRouteDrag();
+    this.#scheduleRouteRefresh();
     this.selected = null;
     await this.save(Object.fromEntries(Object.entries(prev).map(([k, v]) => [k, v ?? (k === "name" ? "" : [])])), { undoable: false });
   }
@@ -272,6 +306,7 @@ export class TravelHud {
     this.unmount();
     this.history = [];
     this.result=this.plan=this.resultTrip=this.sheet=this.trackMiles=null;this.routeFeet=null;
+    this.plannedRouteKey = this.plannedWaypoints = null;
     this.asked.clear();this.openedEncounterCards?.clear();
     this.suspended = false;
     this.offRoute = null;
@@ -386,7 +421,10 @@ export class TravelHud {
     this.panelHtml = null;
     this.refreshGeneration = (this.refreshGeneration ?? 0) + 1;
     clearTimeout(this.tokenMoveTimer); this.tokenMoveTimer = null;
-    this.#setMode(null);
+    this.#setMode(null, { unmounting: true });
+    this.routeFinishing = null;
+    this.routePlanDirty = false;
+    this.routeEditPin = null;
     if (this.onResize) window.removeEventListener("resize", this.onResize);
     this.el?.remove();
     this.el = null;
@@ -400,14 +438,24 @@ export class TravelHud {
 
   /** Work the route out again. A failure is said in the panel (and the console), not lost. */
   async refresh(opts = {}) {
+    if (opts.sceneUpdate && this.publishingRoute && this.publishingRoute === this.scene) return;
+    const generation = (this.refreshGeneration ?? 0) + 1;
+    const editingRoute = this.routePlanDirty;
+    if (editingRoute && (!this.suspended || opts.force)) clearTimeout(this.routeRefreshTimer);
     try {
       const out = await this.#refreshNow(opts);
-      if (this.routeError) { this.routeError = null; this.render?.(); }
+      if (generation === this.refreshGeneration && this.routeError) { this.routeError = null; this.render?.(); }
       return out;
     } catch (err) {
+      if (generation !== this.refreshGeneration) return;
       console.error("kg-realms | working out the route", err);
       this.routeError = err?.message ?? String(err);
       this.result = this.sheet = null;
+      if (editingRoute) {
+        this.routePlanDirty = false;
+        this.routeEditPin = null;
+        this.draw();
+      }
       this.render?.();
     }
   }
@@ -553,6 +601,8 @@ export class TravelHud {
       }
     }
     // Stops with no way between them: the panel says so, and still lists the stops.
+    this.plannedWaypoints = s.waypoints;
+    this.plannedRouteKey = this.#planKey(s);
     this.noRoute = this.stops().length > 1 && !result && fromGM === undefined;
     this.resultTrip = journeyKey(this.state);
     this.appliedWalking = JSON.stringify(this.state.trip?.walking ?? null);
@@ -595,6 +645,8 @@ export class TravelHud {
       const fresh = was && this.plan ? off.filter((e) => !was.has(e.id)) : [];
       if (fresh.length) ui.notifications.warn(`KG Realms: the route no longer passes ${fresh.map((e) => e.name).join(", ")}. They are listed under Encounters.`);
     }
+    this.routePlanDirty = false;
+    this.routeEditPin = null;
     await this.tick({ force: true });
     // 0.97.5: only while the GM's route is missing or stale. Asking after every redraw made each
     // player's client ask the GM to work the journey out again, over and over, all session.
@@ -619,6 +671,7 @@ export class TravelHud {
 
   /** Camp state changes reuse the route, graph, terrain and route sheet. */
   refreshProgress() {
+    if (this.routePlanDirty || this.publishingRoute) return this.tick();
     if (!this.result || this.appliedWalking !== JSON.stringify(this.state.trip?.walking ?? null) || (this.appliedBiomeTravel ?? "null") !== JSON.stringify(this.state.trip?.biomeTravel ?? null)) return this.refresh();
     this.#projectProgress();
     return this.tick();
@@ -934,14 +987,14 @@ export class TravelHud {
    * The stops the list shows (a place, a stay, or the end) numbered 1, 2, 3 in order; the other
    * clicks only shape the path. Returns an array over the waypoints: a number, or null.
    */
-  #numbers() {
+  #numbers(places = this.getPlaces()) {
     const s = this.state, w = s.waypoints;
     let n = 0;
-    return w.map((p, i) => (i === w.length - 1 || p.stop || this.#onPlace(p) || (s.stays[i] ?? 0) > 0 ? ++n : null));
+    return w.map((p, i) => (i === w.length - 1 || p.stop || this.#onPlace(p, places) || (s.stays[i] ?? 0) > 0 ? ++n : null));
   }
 
   /** Whether a stop sits on a place (it was snapped to one). */
-  #onPlace(w) { return this.getPlaces().some((q) => Math.abs(q.lon - w.lon) < 1e-9 && Math.abs(q.lat - w.lat) < 1e-9); }
+  #onPlace(w, places) { return places.some((q) => Math.abs(q.lon - w.lon) < 1e-9 && Math.abs(q.lat - w.lat) < 1e-9); }
 
   /** This journey's own encounters, placed along the route: sheet `at`, a small radius. */
   #ownEncounters() {
@@ -963,6 +1016,11 @@ export class TravelHud {
   /** Redraw for the current time, and (GM) move the party there. */
   tick({ force = false } = {}) {
     if (this.refreshPending) return this.refresh({force: true});
+    if (this.publishingRoute) return;
+    if (this.routePlanDirty) {
+      if (force && !this.routeFinishing) return this.#flushRouteRefresh();
+      return;
+    }
     if (!this.headless) { this.draw(); this.render(); }
     else if(!this.unfocused)this.camp.followClock(this.progress());
     if (force) this.forceSnapshot = true;
@@ -975,6 +1033,7 @@ export class TravelHud {
    * position out from the clock, so the map follows it.
    */
   clockTick() {
+    if (this.routePlanDirty && this.state.trip && !this.routeFinishing) return this.#flushRouteRefresh();
     if (game.user.isGM || this.headless || this.refreshPending) return this.tick();
     this.render();
   }
@@ -1067,6 +1126,7 @@ export class TravelHud {
   }
 
   async #syncOnce() {
+    if (this.routePlanDirty || this.publishingRoute) return;
     const scene = this.scene, epoch = this.lifecycleEpoch, generation = this.refreshGeneration, result = this.result, s = this.state, p = this.progress(), trip = journeyKey(s);
     if (!p || !this.result) { await this.syncBiome(); return; }
     if(this.unfocused&&p.status==='encounter')this.onBackgroundEncounter?.(this,p);
@@ -1334,21 +1394,26 @@ export class TravelHud {
     await this.save({ trip: { ...s.trip, decisions }, ...(choice.rest ? { rest: choice.rest } : {}) });
   }
 
-  draw() {
+  draw({ markersOnly = false } = {}) {
     const layer = this.getLayer();
     if (!layer) return;
-    const s = this.state, r = this.result, gm = game.user.isGM;
-    if (this.stops().length < 2 || (!gm && s.show === "none")) return layer.setJourney(null);
+    const s = this.state, r = this.result, gm = game.user.isGM, stops = this.stops();
+    if ((stops.length < 2 && !(gm && (this.mode === "route" || this.routePlanDirty))) || (!gm && s.show === "none")) {
+      this.routeMarks = null;
+      return layer.setJourney(null);
+    }
     const ll = (p) => this.toLonLat(p[0], p[1]);
     const p = this.progress(), hour = p?.hour ?? 0;
     const marks = [];
     const progressOnly = !gm && s.show === "progress";
     let path = [], wet = [];
     if (r) {
-      const shown = progressOnly ? r.track.filter((q) => q.hour <= hour) : r.track;
-      path = shown.map((q) => ll(q.at));
-      // On a boat, the line is blue.
-      wet = shown.map((q) => !!r.legs[q.leg]?.sea);
+      if (!markersOnly) {
+        const shown = progressOnly ? r.track.filter((q) => q.hour <= hour) : r.track;
+        path = shown.map((q) => ll(q.at));
+        // On a boat, the line is blue.
+        wet = shown.map((q) => !!r.legs[q.leg]?.sea);
+      }
       // A camp where each night falls ashore (none while a crewed ship sails on).
       for (const h of this.camps ?? []) {
         if (progressOnly && h > hour) break;
@@ -1357,17 +1422,23 @@ export class TravelHud {
     }
 
     // Numbered stops, named beside them.
-    const nums = this.#numbers();
+    const places = this.getPlaces(), nums = this.#numbers(places);
+    this.routeMarkStart = marks.length;
     if (gm || s.show === "route") s.waypoints.forEach((w, i) => {
       if (nums[i] == null) { if (gm) marks.push({ at: [w.lon, w.lat], kind: "via", selected: this.mode === "route" && this.selected === i }); return; }
-      marks.push({ at: [w.lon, w.lat], label: `${nums[i]}`, name: this.#onPlace(w) ? "" : (w.name ?? ""), kind: "stop", selected: this.mode === "route" && this.selected === i });
+      marks.push({ at: [w.lon, w.lat], label: `${nums[i]}`, name: this.#onPlace(w, places) ? "" : (w.name ?? ""), kind: "stop", selected: this.mode === "route" && this.selected === i });
     });
     // Encounters last, so a route point never hides one; the one being dragged follows the pointer.
     const drag = this.encDrag?.moved ? this.encDrag : null;
     if (gm) for (const e of s.encounters ?? []) marks.push({ at: drag?.id === e.id ? [drag.lon, drag.lat] : this.#placeOf(e), name: e.name, kind: "encounter", cardKey:journeyEncounterKey(this.scene,e.id) });
     const here = p ? this.#at(hour) : null;
     if (here) marks.push({ at: ll(here), name: "Party", kind: "here" });
-    else if (gm && this.stops()[0]) { const f = this.stops()[0]; marks.push({ at: [f.lon, f.lat], name: "Start", kind: "here" }); }
+    else if (gm && stops.length > s.waypoints.length) { const f = stops[0]; marks.push({ at: [f.lon, f.lat], name: "Start", kind: "here" }); }
+    this.routeMarks = marks;
+    this.routePreviewStart = stops.length > s.waypoints.length ? [stops[0].lon, stops[0].lat] : null;
+    this.routeWaypointCount = s.waypoints.length;
+    if (markersOnly) return layer.setJourneyMarks(marks);
+
     if (progressOnly && here) { path.push(ll(here)); wet.push(wet.at(-1) ?? false); }
     let parts=null;
     if(r?.track.some(q=>q.portalTransfer)){
@@ -1378,7 +1449,34 @@ export class TravelHud {
         run.coords.push(ll(q.at));run.wet.push(!!r.legs[q.leg]?.sea);
       }flush();
     }
-    layer.setJourney(path.length > 1 ? path : null, marks, wet,parts);
+    layer.setJourney(path.length > 1 ? path : null, marks, wet, parts);
+    if (this.drag?.at) this.#drawRoutePreview();
+  }
+
+  #drawRoutePreview() {
+    const d = this.drag, layer = this.getLayer();
+    if (!d?.screen || !layer || !this.routeMarks) return;
+    const at = layer.fromScreen(...d.screen);
+    const i = this.routeMarkStart + d.i, mark = this.routeMarks[i];
+    if (!at || !mark) return;
+    if (d.at?.[0] === at[0] && d.at?.[1] === at[1] && d.previewMarks === this.routeMarks) return;
+    d.at = at;
+    d.previewMarks = this.routeMarks;
+    const previous = d.i > 0 ? this.routeMarks[i - 1].at : this.routePreviewStart;
+    const next = d.i + 1 < this.routeWaypointCount ? this.routeMarks[i + 1].at : null;
+    const line = [previous, at, next].filter(Boolean);
+    const marks = [...this.routeMarks];
+    marks[i] = { ...mark, at };
+    layer.setJourneyMarks(marks, line.length > 1 ? [line] : []);
+  }
+
+  #cancelRouteDrag(e) {
+    if (e && (!this.drag || this.drag.pointerId !== e.pointerId)) return;
+    if (e) this.#stop(e);
+    this.routePreview.clear();
+    if (this.drag?.at && this.routeMarks) this.getLayer()?.setJourneyMarks(this.routeMarks);
+    this.drag = null;
+    if (e) this.#scheduleRouteRefresh();
   }
 
   /* ------------------------------------------------------------------ panel */
@@ -1459,7 +1557,7 @@ export class TravelHud {
       <div class="row"><label>Players see ${rule(R.show)}</label>${seg("show", s.show, [["route", "Route"], ["progress", "Progress"], ["none", "Nothing"]])}</div>`
       : summary;
     // The route: one row for each stop, which opens to how the leg goes and what can be done there.
-    const sh = this.sheet, nums = this.#numbers(), pr = this.progress();
+    const sh = this.routePlanDirty ? null : this.sheet, nums = this.#numbers(), pr = this.progress();
     const progressOnly = !gm && s.show === "progress", nowHour = pr?.hour ?? 0;
     const the = (x) => (x.startsWith("the ") ? x : `the ${x}`);
     const dayOf = (h) => this.#dayAt(h);
@@ -1551,8 +1649,8 @@ export class TravelHud {
     const stopCount = order.length, bypassCount = s.waypoints.reduce((a, w) => a + (w.bypassed?.length ?? 0), 0);
     const routeCap = !sh ? `${stopCount} stop${stopCount === 1 ? "" : "s"}` : pr?.status === "arrived" ? "Arrived" : pr?.status === "stay" && nextAt >= 0 ? `At stop ${nextAt} of ${stopCount}` : nextAt >= 0 ? `Next: stop ${nextAt + 1} of ${stopCount}` : `${stopCount} stop${stopCount === 1 ? "" : "s"}${bypassCount ? `, ${bypassCount} bypassed` : ""}`;
     // No route to draw: the stops as they are, and what is wrong with the leg that failed.
-    const failedLeg = this.noRoute ? this.noRouteWhy?.leg ?? 0 : -1;
-    const failed = !gm || this.stops().length < 2 ? ""
+    const failedLeg = !this.routePlanDirty && this.noRoute ? this.noRouteWhy?.leg ?? 0 : -1;
+    const failed = !gm || this.routePlanDirty || this.stops().length < 2 ? ""
       : this.routeError ? `<p class="warn"><i class="fa-solid fa-circle-exclamation"></i> The route could not be worked out: ${esc(this.routeError)}. Try Recalculate the route (More); the console (F12) has the details.</p>`
       : this.noRoute && this.noRouteWhy?.roadOnly ? (() => { const w = this.noRouteWhy, who = METHODS[w.roadOnly].short.toLowerCase(); return `<p class="warn"><i class="fa-solid fa-circle-exclamation"></i> A ${esc(who)} goes only by road and trail. ${w.offRoad ? `${esc(w.offRoad.name)} is ${Number.isFinite(w.offRoad.miles) ? `${mi(w.offRoad.miles)} mi from the nearest one` : "not near one, and this map has none"}: move the stop to a road, or choose another way for this leg.` : `No road or trail joins ${esc(w.from)} and ${esc(w.to)}: draw one on the Roads tab, or choose another way for this leg.`}</p>`; })()
       : this.noRoute ? (() => { const w = this.noRouteWhy; return `<p class="warn"><i class="fa-solid fa-circle-exclamation"></i> No way found${w ? ` from ${esc(w.from)} (on ${esc(w.fromOn)}) to ${esc(w.to)} (on ${esc(w.toOn)})` : " between these stops"}. Water is in the way and no boat route joins them${w && (w.fromOn === "water" || w.toOn === "water") ? `: ${esc(w.toOn === "water" ? w.to : w.from)} stands on water (the map's own, a shoreline's water side, or a painted biome)` : ""}. If that is wrong, check the shorelines: on the Waterways tab, Show the map's water, and look for a shoreline whose water leaks round an open end. The console (F12) has the details.</p>`; })() : "";
@@ -1570,7 +1668,8 @@ export class TravelHud {
     }).join("");
     const passed = (g) => !!pr && sh.nodes[starts[g + 1]].hour <= nowHour + 1e-6;
     const pastStops = sh && pr && !progressOnly ? shownStops.filter(passed) : [], aheadStops = sh ? shownStops.filter((g) => !pastStops.includes(g)) : [];
-    const list = sts.length ? `<section class="tr-sec"><div class="tr-cap">Route<span class="kgr-sh-sp"></span>${progressOnly ? "" : esc(routeCap)}</div>${pastStops.length ? `<button type="button" class="tr-fold" data-tab="hist"><i class="fa-solid fa-clock-rotate-left"></i> ${pastStops.length} stop${pastStops.length === 1 ? "" : "s"} behind: History</button>` : startRow()}${sh ? groupedRows(aheadStops) : unrouted()}</section>` : "";
+    const draftRows = () => s.waypoints.map((w, i) => `<div class="tr-stop"><div class="tr-row"><span></span><span class="n">${nums[i] ?? ""}</span><span class="t"><b>${esc(this.stopTitle(w, nums[i] == null ? "Route point" : "Stop"))}</b></span></div></div>`).join("");
+    const list = sts.length ? `<section class="tr-sec"><div class="tr-cap">Route<span class="kgr-sh-sp"></span>${progressOnly ? "" : esc(routeCap)}</div>${pastStops.length ? `<button type="button" class="tr-fold" data-tab="hist"><i class="fa-solid fa-clock-rotate-left"></i> ${pastStops.length} stop${pastStops.length === 1 ? "" : "s"} behind: History</button>` : (!this.routePlanDirty || sts.length > s.waypoints.length) ? startRow() : ""}${this.routePlanDirty ? draftRows() : sh ? groupedRows(aheadStops) : unrouted()}</section>` : "";
     const historyHtml = pastStops.length ? `<section class="tr-sec tr-history"><div class="tr-cap">Travelled</div><ol class="tr-hist">${[`<li><span class="d">Day 1</span><b>${esc(this.stopTitle(sts[0], "The start"))}</b><span class="m">set off</span></li>`, ...runs(pastStops).map((run) => { const g = run[0], n = sh.nodes[starts[run.at(-1) + 1]], prev = sh.nodes[starts[g]]; return `<li><span class="d">Day ${dayOf(n.hour)}</span><b title="${esc(n.name)}">${esc(shownName(starts[g + 1]))}</b><span class="m">${mi(n.miles - prev.miles)} mi</span></li>`; })].join("")}</ol></section>` : `<p class="hint">Nothing travelled yet.</p>`;
     const hint = this.mode === "route" ? `<p class="hint edit"><b>Editing the route.</b> ${s.waypoints.length ? "Click a place to add a stop. Click the route to add a point, then drag it to pull the path. Right-click a stop to remove it." : "Click the place the journey ends."} Ctrl+Z undoes. Esc to finish.</p>`
       : this.mode === "encounter" ? `<p class="hint edit"><b>Adding encounters.</b> Click the route to place one. Drag one to move it along the route. Click one to edit it, right-click to remove it. Ctrl+Z undoes. Esc to finish.</p>`
@@ -1593,7 +1692,7 @@ export class TravelHud {
     const sumGrid = r ? `<div class="tr-sum"><span>Distance</span><b>${both(r.miles)}</b><span>Time</span><b>${totalDays} day${totalDays === 1 ? "" : "s"}, about ${nights} night${nights === 1 ? "" : "s"}</b><span>Ground</span><b>${ground}</b>${fares ? `<span>Fares</span><b>${gp(fares)} gp a head${heads > 1 ? `, ${gp(fares * heads)} gp for ${heads}` : ""}</b>` : ""}${earned ? `<span>Pay</span><b>${gp(earned)} gp a head${heads > 1 ? `, ${gp(earned * heads)} gp for ${heads}` : ""}</b>` : ""}${encCount ? `<span>Encounters</span><b>${pr?.status === "arrived" ? `${encCount} met` : `${encCount} on the way`}</b>` : ""}</div>` : "";
     // The whole journey: open while planning and at the end, folded on the way.
     const underWay = !!pr && pr.status !== "arrived", journeyOpen = !underWay || !!this.journeyOpen;
-    const journey = !r || progressOnly ? "" : underWay ? `<button type="button" class="tr-fold" data-act="journey-fold" aria-expanded="${journeyOpen}">${foldCaret(journeyOpen)} The journey: ${mi(r.miles)} mi, ${totalDays} day${totalDays === 1 ? "" : "s"}</button>${journeyOpen ? sumGrid : ""}` : `<section class="tr-sec"><div class="tr-cap">The journey</div>${sumGrid}</section>`;
+    const journey = !r || this.routePlanDirty || progressOnly ? "" : underWay ? `<button type="button" class="tr-fold" data-act="journey-fold" aria-expanded="${journeyOpen}">${foldCaret(journeyOpen)} The journey: ${mi(r.miles)} mi, ${totalDays} day${totalDays === 1 ? "" : "s"}</button>${journeyOpen ? sumGrid : ""}` : `<section class="tr-sec"><div class="tr-cap">The journey</div>${sumGrid}</section>`;
     // The camp: a tab of its own while camp is being set up and through the night. End of the day is
     // a decision in the pinned part; the night watch at sea sits above the route.
     const stage = this.camp.stage(pr), inCamp = stage === "setup" || stage === "night", campHtml = stage ? this.camp.html(pr) : "";
@@ -1601,7 +1700,7 @@ export class TravelHud {
     else if (!inCamp && this.tab === "camp") this.tab = "route";
     const pinned = this.#pinned(stage === "decide" ? campHtml : "");
     // The pinned footer (ui-shell.mjs): Undo when there is a route change to undo, editing, then More.
-    const editable = gm && !inCamp && pr?.status !== "arrived" && !this.mode;
+    const editable = gm && !inCamp && pr?.status !== "arrived" && !this.mode && !this.routeFinishing;
     const foot = gm ? `<footer class="kgr-sh-foot">${this.history?.length ? `<button data-act="undo" title="Undo the last route change (Ctrl+Z)"><i class="fa-solid fa-rotate-left"></i> Undo route change</button>` : ""}${editable ? `<button data-act="edit"><i class="fa-solid fa-route"></i> Edit route</button>` : ""}
       <span class="kgr-sh-sp"></span><button data-act="more" class="more ${this.moreOpen ? "on" : ""}" aria-expanded="${this.moreOpen ? "true" : "false"}">More <i class="fa-solid fa-caret-${this.moreOpen ? "up" : "down"}"></i></button>
       ${this.moreOpen ? `<div class="more-menu" role="menu"><button data-act="recalc" role="menuitem" ${this.stops().length > 1 ? "" : "disabled"} title="From the start through your stops to the end, along the roads"><i class="fa-solid fa-arrows-rotate"></i> Recalculate the route</button><button data-act="reset" role="menuitem" ${this.state.trip ? "" : "disabled"}><i class="fa-solid fa-backward-fast"></i> Back to the start</button><button data-act="clear" role="menuitem" class="danger"><i class="fa-solid fa-trash"></i> Clear the route</button></div>` : ""}</footer>` : "";
@@ -1696,7 +1795,11 @@ export class TravelHud {
     const pos = (title, sub = "", pill = "", cls = "") => `<div class="tr-pos"><b>${title}</b>${sub ? `<small>${sub}</small>` : ""}<span class="kgr-sh-sp"></span>${pill ? `<span class="pill ${cls}">${esc(pill)}</span>` : ""}</div>`;
     const biome = this.currentBiome()?.name ?? "";
     const days = r ? this.#dayAt(r.hours) : 0;
-    if (gm && this.mode === "route") return pin(`${pos("Editing", r ? `${mi(r.miles)} mi, ${days} day${days === 1 ? "" : "s"}` : "")}<button type="button" data-act="edit" class="primary">Finish route</button>`);
+    if (gm && this.routeFinishing) return pin(`<div role="status">${pos("Updating route…")}</div>`);
+    if (gm && this.mode === "route") {
+      const status = this.routePlanDirty ? "Updating route…" : r ? `${mi(r.miles)} mi, ${days} day${days === 1 ? "" : "s"}` : "";
+      return pin(`${pos("Editing", status)}<button type="button" data-act="edit" class="primary">Finish route</button>`);
+    }
     if (gm && this.mode === "encounter") return pin(`${pos("Adding encounters")}<button type="button" data-act="place-encounter" class="primary">Finish adding</button>`);
     if (sts.length < 2) return gm ? pin(`${pos("Choose where to go", esc(biome))}<p class="tell">Start travel appears once there is a route.</p>`) : "";
     if (!r) {
@@ -1994,7 +2097,7 @@ export class TravelHud {
       const ok = await RealmDialog.confirm({ window: { title: "Clear route" }, content: `<p>Clear this route, its encounters and its progress?</p><p><b>${esc(describeJourney(s))}</b></p><p>A copy is kept: Restore a cleared journey (on the empty travel panel) brings it back.</p>`, rejectClose: false });
       if (!ok) return;
       if (!await this.#backupJourney("Cleared")) return;
-      this.#setMode(null);
+      await this.#setMode(null);
       this.selected = null;
       if (s.trip && s.now?.status !== "arrived") await this.#log("The route is cleared; the journey ends here.", { close: true, at: now });
       await this.save({ waypoints: [], ...Object.fromEntries(LEG_KEYS.map((k) => [k, []])), encounters: [], name: "", start: null, trip: null, now: null, shipSkip: [] });
@@ -2211,13 +2314,42 @@ export class TravelHud {
 
   /* ------------------------------------------------------------------ editing on the map */
 
-  #setMode(mode) {
-    if (mode && !game.user.isGM) return;
-    const was = !!this.mode;
+  #scheduleRouteRefresh() {
+    clearTimeout(this.routeRefreshTimer);
+    if (this.routePlanDirty && !this.drag && this.mode === "route") {
+      this.routeRefreshTimer = setTimeout(() => this.#flushRouteRefresh(), ROUTE_EDIT_DELAY);
+    }
+  }
+
+  #flushRouteRefresh() {
+    clearTimeout(this.routeRefreshTimer);
+    if (!this.routePlanDirty) return;
+    if (this.routeRefresh?.generation === this.refreshGeneration) return this.routeRefresh.work;
+    const work = this.refresh({ force: true });
+    this.routeRefresh = { generation: this.refreshGeneration, work };
+    return work;
+  }
+
+  async #finishRoute(epoch, scene) {
+    const saved = await this.#publishDraft({ finishingRoute: true });
+    if (this.lifecycleEpoch !== epoch || this.scene !== scene) return;
+    // A completed draft already has its plan. Finish only has to calculate if edits were pending.
+    if (this.routePlanDirty || !saved || this.plannedRouteKey !== this.#planKey(this.state)) await this.refresh({ force: true });
+    if (this.lifecycleEpoch !== epoch || this.scene !== scene) return;
+    this.routeFinishing = null;
+    this.draw();
+    this.render();
+  }
+
+  #setMode(mode, { unmounting = false } = {}) {
+    if (mode && (!game.user.isGM || this.routeFinishing)) return;
+    const was = this.mode;
+    if (mode === was) return this.routeFinishing;
     this.mode = mode;
     if (mode !== "route") this.addingStop = false;
-    this.drag = null;
+    this.#cancelRouteDrag();
     this.encDrag = null;
+    if (was === "route") clearTimeout(this.routeRefreshTimer);
     if (mode) this.onEditStart?.();
     if (mode && !was) {
       this.offCanvas = onCanvas(this.handlers);
@@ -2230,10 +2362,16 @@ export class TravelHud {
       this.selected = null;
       this.draw();
       // Editing done: the players get the route now.
-      if (this.draft) this.#publishDraft();
+      if (!unmounting && was === "route" && this.draft) {
+        // Invalidate a calculation started by the idle timer before committing the draft.
+        if (this.routePlanDirty) this.refreshGeneration = (this.refreshGeneration ?? 0) + 1;
+        this.routeFinishing = this.#finishRoute(this.lifecycleEpoch, this.scene);
+      } else if (this.draft) this.#publishDraft();
     }
+    if (mode === "route") this.draw();
     if (mode) editBar.show(this, this.#barState());
     else editBar.hide(this);
+    return this.routeFinishing;
   }
 
   /** The editing bar while editing the route or adding encounters to it. */
@@ -2243,7 +2381,7 @@ export class TravelHud {
     const sel = route && this.selected != null ? s.waypoints[this.selected] : null;
     return {
       title: route ? "Editing the route" : "Adding encounters", mode: title, undo: true,
-      hint: route
+      hint: route && this.routePlanDirty ? "Updating route…" : route
         ? (sel ? `${sel.name ?? "Stop"} selected · drag it to move · Del removes it` : "Click the map to add a stop · click the route to add one there · drag a stop to move it")
         : "Click the route to place an encounter · drag one to move it · right-click removes it",
       esc: route ? "finishes the route" : "finishes adding",
@@ -2385,6 +2523,8 @@ export class TravelHud {
   async #removeStop(i) {
     const s = this.state;
     if (!(i >= 0 && i < s.waypoints.length)) return;
+    this.#cancelRouteDrag();
+    this.#scheduleRouteRefresh();
     const cut = (a) => { const x = [...(a ?? [])]; x.splice(i, 1); return x; };
     this.selected = null;
     await this.save({ waypoints: cut(s.waypoints), ...Object.fromEntries(LEG_KEYS.map((k) => [k, cut(s[k])])) });
@@ -2509,19 +2649,26 @@ export class TravelHud {
     const i = this.#hit(s.waypoints, g, 16);
     if (i < 0 && e.button === 0 && this.#encounterAt(g, 10)) { this.#stop(e); return ui.notifications.info("KG Realms: to move an encounter, use Add encounters and drag it."); }
     if (e.button === 2) { if (i >= 0) this.right.down(e, () => this.#removeStop(i)); return; }
-    if (e.button !== 0) return;
+    if (e.button !== 0 || this.drag) return;
     this.#stop(e);
-    if (i >= 0) { this.selected = i; this.drag = { i, moved: false }; this.draw(); this.render(); return; }
+    if (i >= 0) {
+      this.selected = i;
+      this.drag = { i, from: g, pointerId: e.pointerId };
+      this.#scheduleRouteRefresh();
+      this.draw({ markersOnly: true });
+      this.render();
+      return;
+    }
     const hit = this.#onRoute(g, 10);
     // Not on the way already travelled (0.96.7).
     const nowHour = s.trip ? this.progress()?.hour : null;
     if (hit && nowHour != null && Number.isFinite(hit.hour) && hit.hour <= nowHour + 1e-6) return ui.notifications.warn("KG Realms: the party has already travelled that part of the route. Click the route ahead of them.");
     if (hit) {
-      const at = hit.leg, cut = (a, v) => { const x = [...(a ?? [])]; while (x.length < at) x.push(null); x.splice(at, 0, v); return x; };
-      this.selected = at;
-      this.drag = { i: at, moved: false };
-      // The new stop splits a leg: both halves keep its way of going (a sea leg stays at sea).
-      await this.save({ waypoints: cut(s.waypoints, this.#snap(g)), stays: cut(s.stays, 0), legModes: cut(s.legModes, s.legModes?.[at] ?? null), legMethods: cut(s.legMethods, s.legMethods?.[at] ?? null), legVessels: cut(s.legVessels, s.legVessels?.[at] ?? null), legFares: cut(s.legFares, null), legWays: cut(s.legWays, s.legWays?.[at] ?? null) });
+      // A displayed leg can have a different index after a draft deletion or reorder.
+      const endpoint = this.plannedWaypoints?.[hit.leg];
+      const index = s.waypoints.indexOf(endpoint);
+      const at = this.routePlanDirty ? (index < 0 ? null : index) : hit.leg;
+      await this.#insertStop(this.#snap(g), { at, pointer: { from: g, pointerId: e.pointerId } });
       return;
     }
     // The first click sets the end. Every click after that adds a stop.
@@ -2531,17 +2678,24 @@ export class TravelHud {
   }
 
   /** A place put into the journey as a stop, in the leg where it adds the least way. */
-  async #insertStop(spot) {
+  async #insertStop(spot, { at = null, pointer = null } = {}) {
     const s = this.state, sts = this.stops().map((w) => this.toSource(w.lon, w.lat)), p = this.toSource(spot.lon, spot.lat);
     const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-    // Not into a leg already behind the party.
-    const now = this.progress()?.hour, ends = this.result?.legEnds ?? [], lo = now == null ? 0 : Math.max(0, ends.findIndex((h) => h > now + 1e-6));
-    let at = lo, best = Infinity;
-    for (let i = lo; i < sts.length - 1; i++) { const extra = d(sts[i], p) + d(p, sts[i + 1]) - d(sts[i], sts[i + 1]); if (extra < best) { best = extra; at = i; } }
+    const lo = this.#routeEditPosition()?.cur ?? 0;
+    if (at == null || at < lo) {
+      at = lo;
+      let best = Infinity;
+      for (let i = lo; i < sts.length - 1; i++) {
+        const extra = d(sts[i], p) + d(p, sts[i + 1]) - d(sts[i], sts[i + 1]);
+        if (extra < best) { best = extra; at = i; }
+      }
+    }
     // stops() starts with the party: leg i ends at waypoint i.
     const cut = (a, v) => { const x = [...(a ?? [])]; while (x.length < at) x.push(null); x.splice(at, 0, v); return x; };
     this.selected = at;
-    await this.save({ waypoints: cut(s.waypoints, { ...spot, stop: true }), stays: cut(s.stays, 0), legModes: cut(s.legModes, s.legModes?.[at] ?? null), legMethods: cut(s.legMethods, s.legMethods?.[at] ?? null), legVessels: cut(s.legVessels, s.legVessels?.[at] ?? null), legFares: cut(s.legFares, null), legWays: cut(s.legWays, s.legWays?.[at] ?? null) });
+    if (pointer) this.drag = { ...pointer, i: at, inserted: true };
+    // A point on the line splits a leg. Both halves keep its way of going.
+    await this.save({ waypoints: cut(s.waypoints, pointer ? spot : { ...spot, stop: true }), stays: cut(s.stays, 0), legModes: cut(s.legModes, s.legModes?.[at] ?? null), legMethods: cut(s.legMethods, s.legMethods?.[at] ?? null), legVessels: cut(s.legVessels, s.legVessels?.[at] ?? null), legFares: cut(s.legFares, null), legWays: cut(s.legWays, s.legWays?.[at] ?? null), legTravel: cut(s.legTravel, s.legTravel?.[at] ?? null) });
   }
   #move(e) {
     if (this.mode === "encounter" && this.encDrag) {
@@ -2558,12 +2712,12 @@ export class TravelHud {
       else { const layer = this.getLayer(), all = layer.encounters ?? {}; if (all[d.id]) layer.setEncounters({ ...all, [d.id]: { ...all[d.id], lon: d.lon, lat: d.lat } }); }
       return;
     }
-    if (this.mode !== "route" || !this.drag) return;
+    if (this.mode !== "route" || !this.drag || e.pointerId !== this.drag.pointerId) return;
     this.#stop(e);
-    this.drag.moved = true;
-    this.drag.to = this.#snap(this.#global(e));
-    const w = [...this.state.waypoints]; w[this.drag.i] = this.drag.to;
-    this.getLayer()?.setJourney(null, w.map((p, k) => ({ at: [p.lon, p.lat], label: `${k + 1}`, name: p.name ?? "", kind: "stop", selected: k === this.drag.i })));
+    const g = this.#global(e);
+    if (!this.drag.screen && Math.hypot(g[0] - this.drag.from[0], g[1] - this.drag.from[1]) < 4) return;
+    this.drag.screen = g;
+    this.routePreview.schedule();
   }
 
   async #up(e) {
@@ -2603,10 +2757,16 @@ export class TravelHud {
       else await this.saveWorldEncounter?.(d.id, { lon: d.lon, lat: d.lat });
       return;
     }
-    if (this.mode !== "route" || !this.drag) return;
+    if (this.mode !== "route" || !this.drag || e.button !== 0 || e.pointerId !== this.drag.pointerId) return;
     this.#stop(e);
-    const { i, moved, to } = this.drag;
-    this.drag = null;
-    if (moved && to) { const w = [...this.state.waypoints]; w[i] = w[i]?.stop ? { ...to, stop: true } : to; await this.save({ waypoints: w }); }
+    const { i, screen, inserted } = this.drag;
+    this.#cancelRouteDrag();
+    this.#scheduleRouteRefresh();
+    if (!screen) return;
+    const w = [...this.state.waypoints], before = w[i], to = this.#snap(this.#global(e));
+    if (!before || (before.lon === to.lon && before.lat === to.lat)) return;
+    const stop = before.stop || (i < w.length - 1 && this.#numbers()[i] != null);
+    w[i] = stop ? { ...to, stop: true } : to;
+    await this.save({ waypoints: w }, { undoable: !inserted });
   }
 }

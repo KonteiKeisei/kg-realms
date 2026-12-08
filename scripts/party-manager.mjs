@@ -6,6 +6,61 @@ const meta=(family,baseName,number,generated=false)=>({family,baseName,number,ge
 const name=(base,n,count)=>count>1?`${base} ${n}`:base;
 export class PartyManager {
  constructor({busy=()=>false,changed=()=>{},before=null,stopTravel=null,isRealm=null}={}){Object.assign(this,{busy,changed,before,stopTravel,isRealm});}
+ async editMembers({party, member, sourceId, targetId, tidy = false}){
+  if(!isPrimaryGM())throw Error('Only the primary GM can change party membership.');
+  if(party.type!=='group'||partyMeta(party)?.retired||game.actors.get(party.id)!==party)throw Error('Use an active world party.');
+  if(!member||member.type==='group'||member.system?.isGroup||game.actors.get(member.id)!==member)throw Error('Choose a member from the world Actors directory.');
+  const family=partyMeta(party)?.family??party.id;
+  if(locks.has(family))throw Error('This party is already being changed.');
+  const task=this.#editMembers({party,member,sourceId,targetId,tidy});
+  locks.set(family,task);try{await task;}finally{locks.delete(family);}
+ }
+ async #editMembers({party,member,sourceId,targetId,tidy}){
+  const parties=familyActors(party);
+  const original=memberRows(party),rows=[...original];
+  const fromIndex=rows.findIndex(row=>row.actor===member.id);
+  const targetIndex=rows.findIndex(row=>row.actor===targetId);
+  const snapshots=[{_id:party.id,'system.members':original}];
+  const changes=[{_id:party.id,'system.members':rows}];
+  if(sourceId===party.id){
+   if(fromIndex<0||targetIndex<0||fromIndex===targetIndex)return;
+   const [row]=rows.splice(fromIndex,1);
+   rows.splice(targetIndex,0,row);
+   if(tidy){
+    const sections=party.getFlag('tidy5e-sheet','sections')??{};
+    if(sections[member.id]!==sections[targetId]){
+     const key=`flags.tidy5e-sheet.sections.${member.id}`;
+     snapshots[0][key]=sections[member.id]??null;
+     changes[0][key]=sections[targetId]??null;
+    }
+   }
+  }else{
+   const siblings=parties.filter(a=>a!==party&&memberRows(a).some(row=>row.actor===member.id));
+   const source=sourceId? siblings.find(a=>a.id===sourceId):siblings[0];
+   if(sourceId&&!source)throw Error('That character is no longer in the source party.');
+   if(siblings.length>1)throw Error('This character is on multiple party rosters. Resolve the duplicate memberships first.');
+   if(fromIndex>=0&&!source)return;
+   const sourceRows=source?memberRows(source):[];
+   if(fromIndex<0)rows.push(sourceRows.find(row=>row.actor===member.id)??{actor:member.id});
+   if(source){
+    snapshots.push({_id:source.id,'system.members':sourceRows});
+    changes.push({_id:source.id,'system.members':sourceRows.filter(row=>row.actor!==member.id)});
+   }
+   for(const {_id} of changes){
+    if(!this.busy(_id))continue;
+    if(!this.stopTravel)throw Error('Stop settlement travel before changing party membership.');
+    await this.stopTravel(_id);
+    if(this.busy(_id))throw Error('The settlement trip could not be stopped. Try again.');
+   }
+   if(!isPrimaryGM()||snapshots.some(row=>JSON.stringify(memberRows(game.actors.get(row._id)))!==JSON.stringify(row['system.members'])))throw Error('Party membership or GM authority changed before saving.');
+  }
+  try{await Actor.updateDocuments(changes);}
+  catch(error){
+   try{await Actor.updateDocuments(snapshots);}
+   catch(restore){throw Error(`${error.message} The rosters could not be restored: ${restore.message}`);}
+   throw error;
+  }
+ }
  async commit({scene,left,right=null,rightIds,stamp,extra=[]}){
   if(!isPrimaryGM())throw Error('Only the primary GM can split or merge parties.');
   const a=left.actor;if(a?.type!=='group'||(right&&right.actor?.type!=='group'))throw Error('Party tokens must use group actors.');
@@ -46,10 +101,14 @@ export class PartyManager {
     const data=clone(leftToken.toObject());delete data._id;delete data._stats;delete data.delta;
     // On a Site map the party token is a hidden stand-in: the new party's starts as the original was before it hid.
     const site=data.flags?.[ID]?.siteParty;if(data.flags?.[ID]){delete data.flags[ID].siteParty;delete data.flags[ID].deployed;delete data.flags[ID].normalLook;}if(site)data.hidden=!!site.wasHidden;
-    Object.assign(data,{actorId:b.id,actorLink:true,name:`${base} ${number}`,x:leftToken.x+scene.grid.size*(leftToken.width??1)+12,y:leftToken.y});
-    const d=scene.dimensions;data.x=Math.min(d.sceneX+d.sceneWidth-(data.width??1)*scene.grid.size,Math.max(d.sceneX,data.x));
+    Object.assign(data,{actorId:b.id,actorLink:true,name:`${base} ${number}`,x:leftToken.x,y:leftToken.y});
+    // Realm token positions are travel coordinates. The split starts at the same point on the map.
+    if(!this.isRealm?.(scene)){
+     const d=scene.dimensions,size=scene.grid.size,offset=size*(leftToken.width??1)+12;
+     data.x=Math.min(d.sceneX+d.sceneWidth-(data.width??1)*size,Math.max(d.sceneX,data.x+offset));
+    }
     data.flags={...(data.flags??{}),[ID]:{...(data.flags?.[ID]??{}),partyFamily:family}};
-    [createdToken]=await scene.createEmbeddedDocuments('Token',[data]);if(!createdToken)throw Error('The split party token could not be placed.');
+    [createdToken]=await scene.createEmbeddedDocuments('Token',[data],{kgRealmsParty:true});if(!createdToken)throw Error('The split party token could not be placed.');
    }
    if(!isPrimaryGM()||rosterStamp(actors)!==stamp)throw Error('Party membership or GM authority changed before saving.');
    const survivors=actors.filter(x=>x!==a&&x!==b&&!extra.some(t=>t.actor.id===x.id)).concat(lRows.length?[a]:[],rRows.length?[b]:[]),count=survivors.length;
@@ -83,7 +142,7 @@ export class PartyManager {
    return{actor:b,token:createdToken};
   }catch(error){
    const problems=[];
-   for(const saved of removedTokens)try{if(!Array.from(saved.scene.tokens??[]).some(t=>t.id===saved.data._id))await saved.scene.createEmbeddedDocuments('Token',[saved.data],{keepId:true});}catch(e){problems.push(e.message);}
+   for(const saved of removedTokens)try{if(!Array.from(saved.scene.tokens??[]).some(t=>t.id===saved.data._id))await saved.scene.createEmbeddedDocuments('Token',[saved.data],{keepId:true,kgRealmsParty:true});}catch(e){problems.push(e.message);}
    if(updatesApplied)try{await Actor.updateDocuments(snapshots);}catch(e){problems.push(e.message);}
    if(createdToken)try{await scene.deleteEmbeddedDocuments('Token',[createdToken.id]);}catch(e){problems.push(e.message);}
    if(createdActor)try{await createdActor.delete();}catch(e){problems.push(e.message);}

@@ -2,6 +2,7 @@ import {RealmDialog} from "./ui-theme.mjs";
 import {partyOutlineValue,drawPartyOutline} from './party-appearance.mjs';
 import {groupMembers,groupActor,tokenDoc,familyActors,rosterStamp,partyMeta} from './party-groups.mjs';
 import {isPrimaryGM} from './authority.mjs';
+import {installPartyDocuments} from './party-documents.mjs';
 const ID='kg-realms',esc=s=>foundry.utils.escapeHTML(String(s??''));
 /** Member portraits spaced evenly around the inside of the token ring, from the top (one member sits at the bottom). */
 export function portraitLayout(width,height,count){
@@ -87,6 +88,7 @@ export class PartyPortraits {
 export class PartyInterface {
  constructor(manager){this.manager=manager;}
  install(){
+  installPartyDocuments(this.manager);
   // The token HUD's party button opens split (one group token) or merge (several selected) directly.
   Hooks.on('renderTokenHUD',(app,html)=>{const t=app.object??app.document?.object;if(!groupActor(t)||!game.user.isGM)return;const root=html instanceof HTMLElement?html:html?.[0];if(!root||root.querySelector('[data-party-edit]'))return;const button=document.createElement('button');button.type='button';button.dataset.partyEdit='true';button.className='control-icon';button.title=(canvas.tokens?.controlled??[]).filter(groupActor).length>1?'Merge party':'Split party';button.innerHTML='<i class="fa-solid fa-people-arrows"></i>';button.onclick=e=>{e.preventDefault();e.stopPropagation();this.editSelected(t).catch(err=>ui.notifications.error(err.message));};(root.querySelector('.col.right')??root).append(button);});
  }
@@ -100,19 +102,57 @@ export class PartyInterface {
   const scene=left.parent,actors=familyActors(left.actor),stamp=rosterStamp(actors),members=[...groupMembers(left.actor),...(right?groupMembers(right.actor):[]),...extra.flatMap(t=>groupMembers(t.actor))];
   const all=new Map(members.map(a=>[a.id,a])),rightIds=new Set(right?[...groupMembers(right.actor),...extra.flatMap(t=>groupMembers(t.actor))].map(a=>a.id):[]),checked=new Set();
   const result=await RealmDialog.wait({window:{title:right?'Merge party':'Split party'},position:{width:760},rejectClose:false,
-   content:`<div class="kgr-ui kgr-party-transfer"><p>Drag members between the two sides. Shift-click cards to select several, then drag one of them to move them together. Character sheets and their items stay unchanged. Pooled group inventory stays with the original group.</p><div class="kgr-party-sides"><section data-party-side="left"><h3>${esc(left.name)}</h3><div class="kgr-party-members"></div></section><section data-party-side="right"><h3>${esc(right?.name??'New party')}</h3><div class="kgr-party-members"></div></section></div><p class="hint" data-party-summary></p></div>`,
+   content:`<div class="kgr-ui kgr-party-transfer"><p>Drag or double-click a card to move it. Shift-click to select several, then drag them together or use the left and right arrow keys. Character sheets and their items stay unchanged. Pooled group inventory stays with the original group.</p><div class="kgr-party-sides"><section data-party-side="left"><h3>${esc(left.name)}</h3><div class="kgr-party-members"></div></section><section data-party-side="right"><h3>${esc(right?.name??'New party')}</h3><div class="kgr-party-members"></div></section></div><p class="hint" data-party-summary></p></div>`,
    buttons:[{action:'confirm',label:'Confirm',default:true,callback:()=>[...all.keys()].filter(id=>rightIds.has(id))},{action:'cancel',label:'Cancel',callback:()=>null}],
    render:(_e,dialog)=>{
-    const root=dialog.element,paint=()=>{for(const side of ['left','right']){const rows=[...all.values()].filter(a=>rightIds.has(a.id)===(side==='right'));root.querySelector(`[data-party-side="${side}"] .kgr-party-members`).innerHTML=rows.map(a=>`<div class="kgr-party-card ${checked.has(a.id)?'selected':''}" draggable="true" data-member="${esc(a.id)}" tabindex="0" role="option" aria-selected="${checked.has(a.id)}"><i class="fa-solid fa-grip-vertical kgr-party-grip" aria-hidden="true"></i><img src="${esc(a.img)}" alt=""><span>${esc(a.name)}</span></div>`).join('')||'<p class="hint">Drop members here</p>';}
-     const n=all.size-rightIds.size;root.querySelector('[data-party-summary]').textContent=`${n} in ${left.name}; ${rightIds.size} in ${right?.name??'the new party'}.`;root.querySelector('[data-action="confirm"]').disabled=!right&&(!n||!rightIds.size);
+    const root=dialog.element.querySelector('.kgr-party-transfer');
+    let dragged=null;
+    const paint=()=>{for(const side of ['left','right']){const rows=[...all.values()].filter(a=>rightIds.has(a.id)===(side==='right'));root.querySelector(`[data-party-side="${side}"] .kgr-party-members`).innerHTML=rows.map(a=>`<div class="kgr-party-card ${checked.has(a.id)?'selected':''}" draggable="true" data-member="${esc(a.id)}" tabindex="0" role="option" aria-selected="${checked.has(a.id)}"><i class="fa-solid fa-grip-vertical kgr-party-grip" aria-hidden="true"></i><img src="${esc(a.img)}" alt="" draggable="false"><span>${esc(a.name)}</span></div>`).join('')||'<p class="hint">Drop members here</p>';}
+     const n=all.size-rightIds.size;root.querySelector('[data-party-summary]').textContent=`${n} in ${left.name}; ${rightIds.size} in ${right?.name??'the new party'}.`;dialog.element.querySelector('[data-action="confirm"]').disabled=!right&&(!n||!rightIds.size);
     };
-    const move=(ids,side)=>{for(const id of ids)if(all.has(id)){side==='right'?rightIds.add(id):rightIds.delete(id);checked.delete(id);}paint();};
-    // A click selects that card alone; Shift-click (or Ctrl-click) adds it to the selection or takes it out.
-    const pick=(id,add)=>{if(add)checked.has(id)?checked.delete(id):checked.add(id);else{checked.clear();checked.add(id);}paint();root.querySelector(`[data-member="${CSS.escape(id)}"]`)?.focus();};
-    root.addEventListener('click',e=>{const id=e.target.closest('[data-member]')?.dataset.member;if(id)pick(id,e.shiftKey||e.ctrlKey||e.metaKey);});
-    root.addEventListener('keydown',e=>{const id=e.target.closest?.('[data-member]')?.dataset.member;if(id&&(e.key==='Enter'||e.key===' ')){e.preventDefault();pick(id,e.shiftKey||e.ctrlKey||e.metaKey);}});
-    root.addEventListener('dragstart',e=>{const id=e.target.closest('[data-member]')?.dataset.member;if(!id)return;e.dataTransfer.setData('application/x-kgr-party-members',JSON.stringify(checked.has(id)?[...checked]:[id]));});
-    root.addEventListener('dragover',e=>{if(e.target.closest('[data-party-side]'))e.preventDefault();});root.addEventListener('drop',e=>{const side=e.target.closest('[data-party-side]')?.dataset.partySide;if(!side)return;e.preventDefault();try{move(JSON.parse(e.dataTransfer.getData('application/x-kgr-party-members')),side);}catch{}});paint();
+    const cardId=e=>e.target.closest?.('[data-member]')?.dataset.member;
+    const sideOf=e=>e.target.closest?.('[data-party-side]')?.dataset.partySide;
+    const selection=id=>checked.has(id)?[...checked]:[id];
+    const move=(ids,side)=>{
+     for(const id of ids){if(side==='right')rightIds.add(id);else rightIds.delete(id);checked.delete(id);}
+     paint();
+     [...root.querySelectorAll('[data-member]')].find(card=>card.dataset.member===ids[0])?.focus();
+    };
+    const pick=(id,add)=>{
+     if(!add)checked.clear();
+     if(checked.has(id))checked.delete(id);else checked.add(id);
+     // Preserve the card node so clicks and drags use the same target.
+     for(const card of root.querySelectorAll('[data-member]')){
+      const selected=checked.has(card.dataset.member);
+      card.classList.toggle('selected',selected);
+      card.setAttribute('aria-selected',String(selected));
+     }
+    };
+    root.addEventListener('click',e=>{const id=cardId(e);if(id)pick(id,e.shiftKey||e.ctrlKey||e.metaKey);});
+    root.addEventListener('dblclick',e=>{const id=cardId(e);if(id)move([id],rightIds.has(id)?'left':'right');});
+    root.addEventListener('keydown',e=>{
+     const id=cardId(e);if(!id)return;
+     if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();move(selection(id),e.key==='ArrowLeft'?'left':'right');}
+     else if(e.key==='Enter'||e.key===' '){e.preventDefault();pick(id,e.shiftKey||e.ctrlKey||e.metaKey);}
+    });
+    root.addEventListener('dragstart',e=>{
+     const id=cardId(e);if(!id||!e.dataTransfer)return;
+     dragged=selection(id);
+     e.dataTransfer.effectAllowed='move';
+     e.dataTransfer.setData('application/x-kgr-party-members',JSON.stringify(dragged));
+     e.stopPropagation();
+    });
+    root.addEventListener('dragend',()=>{dragged=null;});
+    root.addEventListener('dragover',e=>{
+     if(!dragged||!sideOf(e))return;
+     e.preventDefault();e.stopPropagation();e.dataTransfer.dropEffect='move';
+    });
+    root.addEventListener('drop',e=>{
+     const side=sideOf(e);if(!dragged||!side)return;
+     e.preventDefault();e.stopPropagation();
+     const ids=dragged;dragged=null;move(ids,side);
+    });
+    paint();
    }
   });
   if(Array.isArray(result))await this.manager.commit({scene,left,right,rightIds:result,stamp,extra});

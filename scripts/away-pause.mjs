@@ -3,7 +3,7 @@
 // pause is a halt on the journey marked away, opened when the realm map stops being the active scene
 // and closed when it is the active scene again; the journey then carries on as if no time had passed.
 // A party split while away keeps its realm map journey (the party that travelled on); the parties
-// split from it are placed beside it on the realm map when the table comes back.
+// split from it start at the same point on the realm map when the table comes back.
 import { familyActors, partyMeta, sceneParties, journeyScenes } from "./party-groups.mjs";
 
 const ID = "kg-realms";
@@ -42,7 +42,7 @@ export async function reconcileAway({ isRealm, write, sameMap = (a,b)=>a===b, no
 
 /**
  * A realm map coming back into play: any party split from one travelling here while the table was
- * away (a group of the same family with no token on any realm map) is placed beside it.
+ * away (a group of the same family with no token on any realm map) starts at the same location.
  */
 export async function placeSplitParties(scene, { isRealm }) {
   const here = sceneParties(scene), placed = [];
@@ -51,15 +51,14 @@ export async function placeSplitParties(scene, { isRealm }) {
       if (partyMeta(actor)?.retired || !actor.system?.members?.length) continue;
       const onRealm = game.scenes.some((s) => isRealm(s) && Array.from(s.tokens ?? []).some((t) => t.actorId === actor.id));
       if (onRealm || placed.includes(actor.id)) continue;
-      const g = scene.grid.size, data = foundry.utils.deepClone(token.toObject());
+      const data = foundry.utils.deepClone(token.toObject());
       delete data._id; delete data._stats; delete data.delta;
-      const n = placed.length + 1;
-      Object.assign(data, { actorId: actor.id, actorLink: true, name: actor.name, x: token.x + (token.width ?? 1) * g * n + 12 * n, y: token.y });
+      Object.assign(data, { actorId: actor.id, actorLink: true, name: actor.name, x: token.x, y: token.y });
       data.flags = { ...(data.flags ?? {}), [ID]: { ...(data.flags?.[ID] ?? {}), partyFamily: partyMeta(actor)?.family ?? actor.id } };
-      await scene.createEmbeddedDocuments("Token", [data]);
+      await scene.createEmbeddedDocuments("Token", [data], { kgRealmsParty: true });
       placed.push(actor.id);
     }
   }
-  if (placed.length) ui.notifications.info(`KG Realms: ${placed.map((id) => game.actors.get(id)?.name).join(", ")} split off while you were away, and ${placed.length === 1 ? "is" : "are"} now on the realm map beside ${here.length === 1 ? here[0].name : "their party"}.`);
+  if (placed.length) ui.notifications.info(`KG Realms: ${placed.map((id) => game.actors.get(id)?.name).join(", ")} split off while you were away and returned to the same location as ${here.length === 1 ? here[0].name : "their party"} on the realm map.`);
   return placed;
 }

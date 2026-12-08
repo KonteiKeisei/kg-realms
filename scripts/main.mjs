@@ -1249,7 +1249,7 @@ const streetNames = new StreetNames();
 streetNames.install();
 
 // Time away from a realm map (away-pause.mjs): its journeys stand still while another scene is the
-// active one, and parties split while away join it beside their party when the table comes back.
+// active one. Parties split while away return at their party's location on the realm map.
 const awayQueue = { task: Promise.resolve() };
 function syncAway(changedScene = null) {
   if (!isPrimaryGM()) return;
@@ -1827,7 +1827,7 @@ Hooks.on("updateScene", (scene, changes) => {
   const own=changes.flags?.[MODULE_ID]??{};
   if('partyFocus' in own && (scene===canvas.scene||scene.id===hud.scene?.id)){hud.mount();syncJourney(scene,{force:true});return;}
   if('partyJourneys' in own){
-    if((scene===canvas.scene||scene.id===hud.scene?.id)&&hud.el){const change=own.partyJourneys?.[hud.scene.partyId];if(change){if(needsRouteRefresh(change)||(!game.user.isGM&&'sharedPlan' in change))hud.refresh();else if(Object.keys(change).some(k=>k!=='now'))hud.refreshProgress();else hud.tick();}else hud.render();}
+    if((scene===canvas.scene||scene.id===hud.scene?.id)&&hud.el){const change=own.partyJourneys?.[hud.scene.partyId];if(change){if(needsRouteRefresh(change)||(!game.user.isGM&&'sharedPlan' in change))hud.refresh({sceneUpdate:true});else if(Object.keys(change).some(k=>k!=='now'))hud.refreshProgress();else hud.tick();}else hud.render();}
     if(isPrimaryGM()&&Object.values(own.partyJourneys??{}).some(v=>Object.keys(v??{}).some(k=>k!=='now')))syncJourney(scene);
     refreshEncounterBox();return;
   }
@@ -1841,7 +1841,7 @@ Hooks.on("updateScene", (scene, changes) => {
     // The GM's progress note alone needs a redraw, not a new plan.
     const j = changes.flags[MODULE_ID].journey ?? {};
     // A player picks up the route the GM's client saved (0.96.3).
-    if (needsRouteRefresh(j) || (!game.user.isGM && "sharedPlan" in j)) return hud.refresh();
+    if (needsRouteRefresh(j) || (!game.user.isGM && "sharedPlan" in j)) return hud.refresh({ sceneUpdate: true });
     return Object.keys(j).some((k) => ["encounters", "trip", "rest"].includes(k)) ? hud.refreshProgress() : hud.tick();
   }
   if (scene === canvas.scene && flagsNeedRedraw(own)) drawRegion();
