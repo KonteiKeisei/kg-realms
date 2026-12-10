@@ -1,5 +1,17 @@
 # KG Realms changelog
 
+## 0.99.30: Hide the panel palette button under Atlas
+
+- Floating panels hide the Appearance shortcut while using 3DS:ATLAS. Glass opacity and blur are available in KG Realms settings.
+
+## 0.99.28: Default to 3DS:ATLAS when enabled
+
+- KG Realms uses the Atlas palette by default when 3DS:ATLAS is enabled. A saved Window theme preference takes precedence.
+
+## 0.99.27: 3DS:ATLAS window themes
+
+- When 3DS:ATLAS is active, choose it under KG Realms' Window theme setting and configure the KG Realms palette in Atlas. Window glass opacity and blur still use the KG Realms settings.
+
 ## 0.99.26: Compendium NPC drops
 
 - Drag an NPC directly from an actor compendium or compendium search onto a party sheet. KG Realms accepts the drag before the sheet processes it and imports the NPC if the world needs a copy.

@@ -79,6 +79,25 @@ body.kgr-theme-holy .kgr-ui {
   color-scheme: light;
 }
 
+body.kgr-theme-atlas .kgr-ui {
+  --kgr-tint: var(--atlas-bg-lighter, #405563);
+  --kgr-tint-top: var(--atlas-bg-hover, #4a606e);
+  --kgr-well: var(--atlas-bg, #202a33);
+  --kgr-edge: var(--atlas-border, #74818a);
+  --kgr-edge-soft: var(--atlas-border-light, #596b77);
+  --kgr-reading: var(--atlas-text, #f1eadb);
+  --kgr-secondary: var(--atlas-text-secondary, #c6c6bd);
+  --kgr-metal: var(--atlas-primary, #ffb647);
+  --kgr-metal-ink: var(--atlas-text-on-color, #222c33);
+  --kgr-input: var(--atlas-input-bg, var(--kgr-well));
+  color-scheme: var(--atlas-scheme, dark);
+}
+
+body.kgr-theme-atlas .kgr-ui header.kgr-sh .kgr-sh-ctls > button[data-kgr-look],
+body.kgr-theme-atlas .kgr-ui.kgr-look {
+  display: none;
+}
+
 /* One backdrop filter per floating surface. Content inside it does not stack extra blur layers. */
 body .kgr-ui:is(.kgr-panel, .kgr-travel, .application, .kgr-camp-scene, .kgr-watch-banner,
   .kgr-backbar, .kgr-layers-rail, .kgr-hover-cue, .kgr-more-menu, .kgr-editbar, .kgr-edittip, .kgr-editnote) {

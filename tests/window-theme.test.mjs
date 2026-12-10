@@ -18,6 +18,39 @@ test('appearance defaults are client-only and preserve a saved theme choice',()=
   assert.equal(document.body.style.getPropertyValue('--kgr-glass-blur'),'8px');
 });
 
+test('active Atlas is the default and a saved Blue Slate choice takes precedence', () => {
+  setup();
+  const definitions = new Map();
+  const atlas = { active: true };
+  let savedTheme;
+  let onReady;
+  globalThis.game = {
+    modules: new Map([['3ds-atlas', atlas]]),
+    settings: { get: (_id, key) => (key === 'windowTheme' ? savedTheme : undefined) ?? definitions.get(key).default }
+  };
+  globalThis.Hooks = { once: (name, callback) => {
+    assert.equal(name, 'ready');
+    onReady = callback;
+  } };
+  const register = (key, definition) => definitions.set(key, definition);
+  registerWindowAppearance(register);
+  assert.equal(definitions.get('windowTheme').default, 'atlas');
+  assert.ok(document.body.classList.contains('kgr-theme-slate'));
+
+  atlas.api = { register: (id, config) => {
+    assert.equal(id, 'kg-realms');
+    assert.equal(config.theme.scope, 'body.kgr-theme-atlas .kgr-ui');
+  } };
+  onReady();
+  assert.ok(document.body.classList.contains('kgr-theme-atlas'));
+
+  savedTheme = 'slate';
+  registerWindowAppearance(register);
+  onReady();
+  assert.ok(document.body.classList.contains('kgr-theme-slate'));
+  assert.ok(!document.body.classList.contains('kgr-theme-atlas'));
+});
+
 test('changing appearance removes stale theme classes without changing unrelated body classes',()=>{
   setup();applyWindowTheme('royal');applyWindowTheme('holy');
   assert.equal(document.body.classList.contains('kgr-theme-royal'),false);

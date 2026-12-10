@@ -10,9 +10,19 @@ export const WINDOW_THEMES = Object.freeze({
   holy: "Holy White (light, ivory and old gold)"
 });
 
+const ATLAS_ID = "3ds-atlas";
+const ATLAS_SCOPE = "body.kgr-theme-atlas .kgr-ui";
+
+function atlasModule() {
+  const atlas = game.modules?.get(ATLAS_ID);
+  return atlas?.active ? atlas : null;
+}
+
 export function applyWindowTheme(value) {
+  const useAtlas = value === "atlas" && typeof atlasModule()?.api?.register === "function";
   const theme = Object.hasOwn(WINDOW_THEMES, value) ? value : "slate";
-  for (const key of Object.keys(WINDOW_THEMES)) document.body.classList.toggle(`kgr-theme-${key}`, key === theme);
+  for (const key of Object.keys(WINDOW_THEMES)) document.body.classList.toggle(`kgr-theme-${key}`, !useAtlas && key === theme);
+  document.body.classList.toggle("kgr-theme-atlas", useAtlas);
 }
 
 export function applyGlassOpacity(value) {
@@ -26,12 +36,21 @@ export function applyGlassBlur(value) {
 }
 
 export function registerWindowAppearance(register) {
-  register("windowTheme", { name: "Window theme", hint: "The colours of all KG Realms windows, cards, editors and dialogs.", scope: "client", config: true, type: String, default: "slate", choices: WINDOW_THEMES, onChange: applyWindowTheme });
+  const atlas = atlasModule();
+  const choices = atlas ? { ...WINDOW_THEMES, atlas: "3DS:ATLAS" } : WINDOW_THEMES;
+  register("windowTheme", { name: "Window theme", hint: "The colours of KG Realms windows, cards, editors and dialogs. When 3DS:ATLAS is enabled, KG Realms uses the palette configured in Atlas by default.", scope: "client", config: true, type: String, default: atlas ? "atlas" : "slate", choices, onChange: applyWindowTheme });
   register("windowOpacity", { name: "Window glass opacity", hint: "Lower values show more of the map through KG Realms windows. Buttons and fields stay darker for readability.", scope: "client", config: true, type: Number, range: { min: 20, max: 100, step: 5 }, default: 75, onChange: applyGlassOpacity });
   register("windowBlur", { name: "Window glass blur", hint: "Blur the map behind KG Realms windows. Set to 0 to disable backdrop blur.", scope: "client", config: true, type: Number, range: { min: 0, max: 18, step: 1 }, default: 8, onChange: applyGlassBlur });
   applyWindowTheme(game.settings.get("kg-realms", "windowTheme"));
   applyGlassOpacity(game.settings.get("kg-realms", "windowOpacity"));
   applyGlassBlur(game.settings.get("kg-realms", "windowBlur"));
+
+  if (atlas) Hooks.once("ready", () => {
+    const api = atlas.api;
+    if (typeof api?.register !== "function") return;
+    api.register("kg-realms", { theme: { scope: ATLAS_SCOPE } });
+    applyWindowTheme(game.settings.get("kg-realms", "windowTheme"));
+  });
 }
 
 export function dialogAppearance(options = {}) {
