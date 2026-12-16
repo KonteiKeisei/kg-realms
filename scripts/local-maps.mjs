@@ -33,6 +33,17 @@ export const localOf = (note) => {
   return doc?.getFlag?.(MODULE_ID, "local") ?? null;
 };
 
+/**
+ * A note's control icon resized to scale k about its centre: { cx, cy } the centre, { x, y } its new
+ * position. v13 places the icon by its top left corner; v14 centres it with a pivot of half its size,
+ * so its position is already the centre. The pivot covers both.
+ */
+export function iconAtScale(icon, size, k) {
+  const ox = size / 2 - (icon.pivot?.x ?? 0), oy = size / 2 - (icon.pivot?.y ?? 0);
+  const cx = icon.x + ox * icon.scale.x, cy = icon.y + oy * icon.scale.y;
+  return { cx, cy, x: cx - ox * k, y: cy - oy * k };
+}
+
 /** Keep native note tools away from KG places, without changing normal journal notes. */
 export function protectLocalPlaceNotes(Note) {
   for (const method of ["_canControl", "_canDrag", "_canDelete", "_canConfigure"]) {
@@ -292,9 +303,9 @@ export class LocalMaps {
     // Sized for the zoom as it changes; shown or hidden by the zoom once it has settled (fitAllToZoom).
     const fit = markerAtZoom(base, zoom, { always: alwaysShown(rec) || busy });
     fit.visible = markerAtZoom(base, this.settledZoom ?? zoom, { always: alwaysShown(rec) || busy }).visible;
-    // Foundry's icon sits with its corner at the note's position less half its size: keep its centre.
-    const k = scale * fit.factor, cx = icon.x + size * icon.scale.x / 2, cy = icon.y + size * icon.scale.y / 2;
-    icon.scale.set(k); icon.position.set(cx - size * k / 2, cy - size * k / 2);
+    // Resize Foundry's icon about its centre (iconAtScale: v13 places it by its corner, v14 by a pivot).
+    const k = scale * fit.factor, {cx, cy, x, y} = iconAtScale(icon, size, k);
+    icon.scale.set(k); icon.position.set(x, y);
     m.width = m.height = base * fit.factor; m.position.set(cx, cy);
     note.visible = (note.isVisible ?? true) && fit.visible;
     const selected = pack !== 'current' && (note.controlled || note.hover || note.kgrPlaceDragging); let halo = note.kgrMarkerHalo;

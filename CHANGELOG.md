@@ -1,5 +1,9 @@
 # KG Realms changelog
 
+## 0.99.31: Local map pins line up on v14
+
+- On Foundry v14, local map pins were drawn half an icon away from where hover and clicks register, so hovering, clicking and dragging pins missed, worst on maps with large markers. Markers now sit on their hover and click area again. Foundry v13 is unchanged.
+
 ## 0.99.30: Hide the panel palette button under Atlas
 
 - Floating panels hide the Appearance shortcut while using 3DS:ATLAS. Glass opacity and blur are available in KG Realms settings.
