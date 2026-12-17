@@ -11,6 +11,8 @@ const ID='kg-realms';
  * module's time hooks, which can stall the scene.
  */
 export const MOVE_MS=1000,CLOCK_MS=10000,SPEEDS=[1,2,3,4,5];
+/** The coach view's looping sound, shipped with the module (the cityCarriageSound default). */
+export const CARRIAGE_SOUND='modules/kg-realms/assets/media/city-carriage.ogg';
 /** A new trip's speed: the Settlement travel speed setting, 1x to 5x. */
 export const startRate=()=>{let v=1;try{v=Number(game.settings.get(ID,'cityTransitRate'));}catch{}return Math.max(1,Math.min(5,Math.round(v)||1));};
 const wait=()=>new Promise(r=>setTimeout(r,25));
@@ -99,8 +101,8 @@ export class CityTransit {
     game.settings.register(ID,'cityWalkMph',{name:'Settlement walking speed (mph)',hint:'Fixed walking speed for settlement road travel.',scope:'world',config:true,type:Number,default:3,range:{min:.5,max:8,step:.5}});
     game.settings.register(ID,'cityCarriageMph',{name:'Settlement carriage speed (mph)',hint:'Avenues and streets only. Walking connections can use lanes and alleys.',scope:'world',config:true,type:Number,default:6,range:{min:1,max:20,step:.5}});
     game.settings.register(ID,'cityTransitRate',{name:'Settlement travel speed',hint:'How fast settlement trips start: 1x is real time, up to 5x. Change it during a trip in the travel panel.',scope:'world',config:true,type:Number,default:1,range:{min:1,max:5,step:1}});
-    // The ride's sound (0.74): none ships with KG Realms; the GM chooses one.
-  game.settings.register(ID,'cityCarriageSound',{name:'Carriage ride sound',hint:'A looping sound for the carriage ride view: wheels, hooves, the road. Empty: the ride is silent.',scope:'world',config:true,type:String,filePicker:'audio',default:''});
+    // The ride's sound (0.74; shipped as the default since 0.99.33). The GM may choose another.
+  game.settings.register(ID,'cityCarriageSound',{name:'Carriage ride sound',hint:'A looping sound for the carriage ride view: wheels, hooves, the road. Empty: the ride is silent.',scope:'world',config:true,type:String,filePicker:'audio',default:CARRIAGE_SOUND});
   game.settings.register(ID,'cityCarriageVolume',{name:'Carriage ride volume',hint:'This client only. Also respects Foundry ambient volume.',scope:'client',config:true,type:Number,default:.35,range:{min:0,max:1,step:.05}});
     const authority=()=>{this.drive();this.overlay?.controls();this.onChange();};
     Hooks.on('updateUser',(_user,changes)=>{if(authorityChange(changes))authority();});Hooks.on('userConnected',authority);Hooks.on('updateSetting',setting=>{if(setting.key===`${ID}.primaryGM`)authority();});

@@ -24,6 +24,18 @@ test("the required pictures are in this checkout and kept by git", () => {
   const ignore = read(".gitignore");
   assert.match(ignore, /^!assets\/media\/city-carriage-driver\.jpg$/m);
   assert.match(ignore, /^!assets\/media\/city-carriage-passenger\.jpg$/m);
+  assert.match(ignore, /^!assets\/media\/city-carriage\.ogg$/m);
+});
+
+test("the coach view's sound ships as the default, and every setting it reads is registered by the fleet", () => {
+  const ride = read("scripts/city/ride-view.mjs"), fleet = read("scripts/city/fleet.mjs"), transit = read("scripts/city/transit.mjs");
+  assert.match(transit, /export const CARRIAGE_SOUND='modules\/kg-realms\/assets\/media\/city-carriage\.ogg'/);
+  assert.ok(required().includes("assets/media/city-carriage.ogg"));
+  assert.match(fleet, /'cityCarriageSound',\{[^}]*default:CARRIAGE_SOUND/);
+  // 0.99.32: the fleet took over settlement travel and stopped registering the sound; the coach view's draw loop threw and stayed black.
+  for (const m of ride.matchAll(/game\.settings\.get\('kg-realms','(\w+)'\)/g)) assert.match(fleet, new RegExp(`'${m[1]}'`), m[1]);
+  // A failing sound never stops the scenery being drawn.
+  assert.match(ride, /try\{this\.sound\(/);
 });
 
 test("the watch background and its bundled video are gone", () => {

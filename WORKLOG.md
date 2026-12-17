@@ -3,6 +3,12 @@
 Shared between Claude Code and Codex. Newest entry at the top.
 Read this before you edit. Add an entry before you start, and update it when you finish.
 
+## 2026-12-17 14:10 | Claude | done
+Task: Coach view black: cityCarriageSound no longer registered (fleet.install dropped it), sound() throws and kills the draw loop. Ship city-carriage.ogg as the default ride sound.
+Files: scripts/city/fleet.mjs, scripts/city/transit.mjs, scripts/city/ride-view.mjs, tools/package.py, .gitignore, assets/media/city-carriage.ogg, tests/release-media.test.mjs, module.json, CHANGELOG.md, dist/
+Result: fleet registers cityCarriageSound (default CARRIAGE_SOUND, the shipped .ogg); ride-view loop survives a sound error. Built dist/kg-realms v0.99.33.zip (56 MB) and patch (6 files since v0.99.32, 47 MB). npm test: 1112 pass, 0 fail. Committed on main, not pushed, no GitHub release.
+Left: Push and release 0.99.33 await approval. KG Transit still keys party boarding and station travel on kg-cities (separate repo, next). debug.log and work/ untracked, not mine.
+
 ## 2026-12-17 13:19 | Claude | done
 Task: Release 0.99.32 (the clearAsks fix).
 Files: module.json, CHANGELOG.md, dist/, WORKLOG.md

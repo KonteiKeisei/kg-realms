@@ -1,5 +1,10 @@
 # KG Realms changelog
 
+## 0.99.33: The coach view draws again, with its sound
+
+- The coach view stayed black for the whole ride. Since settlement travel moved to one trip per party, the "Carriage ride sound" setting was no longer registered, and reading it stopped the view before it drew anything. The setting is back in Configure Settings, and a sound problem can no longer blank the view.
+- The carriage ride sound now ships with KG Realms and plays by default. Choose another file in the setting, or clear it for a silent ride. A world that had already cleared it stays silent.
+
 ## 0.99.32: Travel to a spot on a local map
 
 - Setting off to a blank spot on a local map (not a place) failed with "Cannot read properties of undefined (reading 'scene')" and the trip never began. It now sets off.

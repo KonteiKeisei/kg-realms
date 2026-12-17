@@ -2,7 +2,7 @@ import {uiBounds} from '../ui-editbar.mjs';
 import {placePanel,makeMovable,lockButton,toggleLock,placeLocked} from './panel-place.mjs';
 import {shellHead} from '../ui-shell.mjs';
 import {observeMapUi} from '../ui-docking.mjs';
-import {CityTransit,tripActive,calendariaClock,MOVE_MS,CLOCK_MS} from './transit.mjs';
+import {CityTransit,tripActive,calendariaClock,MOVE_MS,CLOCK_MS,CARRIAGE_SOUND} from './transit.mjs';
 import {CityRideView} from './ride-view.mjs';
 import {selectedParty,sceneParties} from '../party-groups.mjs';
 import {isPrimaryGM,authorityChange} from '../authority.mjs';
@@ -26,6 +26,8 @@ export class CityFleet {
   // Calendaria's clock speed and running state before settlement travel took it over, to put back.
   game.settings.register(ID,'cityClockBefore',{scope:'world',config:false,type:Object,default:{}});
   for(const [key,name,def,min,max,step,scope]of [['cityWalkMph','Settlement walking speed (mph)',3,.5,8,.5,'world'],['cityCarriageMph','Settlement carriage speed (mph)',6,1,20,.5,'world'],['cityTransitRate','Settlement travel speed',1,1,5,1,'world'],['cityCarriageVolume','Carriage ride volume',.35,0,1,.05,'client']])game.settings.register(ID,key,{name,scope,config:true,type:Number,default:def,range:{min,max,step}});
+  // The coach view's sound (0.99.33): ships with KG Realms; the GM may choose another, or clear it for silence.
+  game.settings.register(ID,'cityCarriageSound',{name:'Carriage ride sound',hint:'A looping sound for the coach view: wheels, hooves, the road. Empty: the ride is silent.',scope:'world',config:true,type:String,filePicker:'audio',default:CARRIAGE_SOUND});
   // Who runs the trips (the primary GM) changes only with a role, a GM connecting or leaving, or the
   // setting: not with camp messages, scene switches or other modules' user flags.
   Hooks.on('ready',()=>this.changed());Hooks.on('updateUser',(_user,changes)=>{if(authorityChange(changes))this.changed();});Hooks.on('userConnected',()=>this.changed());Hooks.on('updateSetting',s=>{if(s.key===`${ID}.primaryGM`)this.changed();});

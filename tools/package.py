@@ -36,8 +36,9 @@ INCLUDE = [
     "lib/**/*",
     "data/fonts/**/*",
     "data/markers/*",
-    # The carriage ride's pictures (REQUIRED_MEDIA). Its sound is the GM's own (a setting).
+    # The carriage ride's pictures and its default sound (REQUIRED_MEDIA).
     "assets/media/*.jpg",
+    "assets/media/city-carriage.ogg",
     "lib/basis/*",
 ]
 # Media the module loads at runtime. A release without one of them would build but show a broken
@@ -45,6 +46,7 @@ INCLUDE = [
 REQUIRED_MEDIA = [
     "assets/media/city-carriage-driver.jpg",
     "assets/media/city-carriage-passenger.jpg",
+    "assets/media/city-carriage.ogg",
 ]
 missing = [m for m in REQUIRED_MEDIA if not (ROOT / m).is_file()]
 if missing:
@@ -53,7 +55,7 @@ if "--check" in sys.argv:
     print(f"Required media present: {len(REQUIRED_MEDIA)} files. --check: no zip written.")
     sys.exit(0)
 # Already compressed: stored as they are (faster, and the zip would not shrink them).
-STORED = {".pmtiles", ".pbf", ".webm", ".mp4", ".ktx2"}
+STORED = {".pmtiles", ".pbf", ".webm", ".mp4", ".ktx2", ".ogg"}
 
 files = sorted({p for pattern in INCLUDE for p in ROOT.glob(pattern) if p.is_file()})
 for entry in manifest.get("esmodules", []) + manifest.get("styles", []):
