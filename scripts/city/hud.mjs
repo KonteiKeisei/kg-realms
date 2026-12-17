@@ -272,8 +272,9 @@ export class CityHud {
 
   /** Clear the asks for a place (the GM): its players' flags. */
   async clearAsks(note) {
-    if (!game.user.isGM) return;
-    for (const u of game.users) { const a = u.getFlag?.(ID, "cityAsk"); if (a?.note === note && a.scene === canvas.scene?.id) await u.unsetFlag(ID, "cityAsk"); }
+    // A trip to a spot on the map has no place, so no asks to clear.
+    if (!game.user.isGM || !note) return;
+    for (const u of game.users) { const a = u.getFlag?.(ID, "cityAsk"); if (a?.note === note && a?.scene === canvas.scene?.id) await u.unsetFlag(ID, "cityAsk"); }
   }
 
   #lightNote(id) {

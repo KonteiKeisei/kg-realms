@@ -1,0 +1,16 @@
+# Work log
+
+Shared between Claude Code and Codex. Newest entry at the top.
+Read this before you edit. Add an entry before you start, and update it when you finish.
+
+## 2026-12-17 13:15 | Claude | done
+Task: Settlement travel to a blank spot (no place) fails at Set off: CityHud.clearAsks(undefined) reads .scene of a missing ask.
+Files: scripts/city/hud.mjs, tests/city-clear-asks.test.mjs (new), WORKLOG.md
+Result: clearAsks returns when there is no place; a?.scene. npm test: 1111 pass, 0 fail. Committed on main, not pushed.
+Left: Not released. Version not bumped (0.99.31 is the last release). Live server still runs the bug until a release is installed. WORKLOG.md, debug.log and work/ were untracked before this; only WORKLOG.md added now.
+
+## 2026-12-16 16:40 | Claude | done
+Task: v14 local map pins: markers drawn offset from Foundry's note hit area (ControlIcon pivot). Patch release 0.99.31.
+Files: scripts/local-maps.mjs (iconAtScale), tests/local-marker-pivot.test.mjs, module.json, CHANGELOG.md, dist/
+Result: built 0.99.31 (patch --since v0.99.30, no local v0.99.30 tag exists). Commit ade1a4b pushed to main; GitHub release v0.99.31 with 4 assets. npm test: 1108 pass, 0 fail.
+Left: commit author shows "Codex" (copied from previous commit, no git identity set in shell). debug.log and work/ untracked, not mine, left alone.
