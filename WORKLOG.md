@@ -3,6 +3,12 @@
 Shared between Claude Code and Codex. Newest entry at the top.
 Read this before you edit. Add an entry before you start, and update it when you finish.
 
+## 2026-12-17 15:30 | Claude | done
+Task: Release 0.99.33 and 0.99.34 (with kg-transit 4.10.0).
+Files: WORKLOG.md
+Result: Pushed main (75347b3..d1a1bdc). GitHub releases v0.99.33 (target f321168, not latest) and v0.99.34 (latest), 4 assets each; latest manifest reads 0.99.34.
+Left: Untested in Foundry. Live server needs the updates installed. debug.log and work/ untracked, not mine.
+
 ## 2026-12-17 14:45 | Claude | done
 Task: KG Transit stations as settlement travel places; Board opens on arrival at a station; party members exposed for KG Transit; settlement travel guard against KG Transit party rides. Paired with kg-transit 4.10.0.
 Files: scripts/city/hud.mjs, scripts/city/ui.mjs, scripts/city/transit.mjs, scripts/city/stations.mjs (new), scripts/main.mjs (api.parties.members), styles/realms.css, tests/city-transit-stations.test.mjs (new), tests/city-transit.test.mjs, module.json, CHANGELOG.md, dist/
