@@ -3,11 +3,11 @@
 Shared between Claude Code and Codex. Newest entry at the top.
 Read this before you edit. Add an entry before you start, and update it when you finish.
 
-## 2026-12-17 13:19 | Claude | working
+## 2026-12-17 13:19 | Claude | done
 Task: Release 0.99.32 (the clearAsks fix).
 Files: module.json, CHANGELOG.md, dist/, WORKLOG.md
-Result:
-Left:
+Result: Built dist/kg-realms v0.99.32.zip and dist/patch/kg-realms v0.99.32 patch.zip (3 files since v0.99.31). Commit 13d0d37 pushed to main; GitHub release v0.99.32 with 4 assets, latest manifest reads 0.99.32. npm test: 1111 pass.
+Left: Live server needs the update installed. debug.log and work/ untracked, not mine.
 
 ## 2026-12-17 13:15 | Claude | done
 Task: Settlement travel to a blank spot (no place) fails at Set off: CityHud.clearAsks(undefined) reads .scene of a missing ask.
