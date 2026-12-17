@@ -10,6 +10,7 @@ import {isPrimaryGM} from '../authority.mjs';
 import {onCanvas,RightClick} from '../canvas-input.mjs';
 import {editBar} from '../ui-editbar.mjs';
 import {registerPanelPlace} from './panel-place.mjs';
+import {transitStations,stationLines} from './stations.mjs';
 const ID='kg-realms',esc=s=>foundry.utils.escapeHTML(String(s??''));
 // Planning a trip, in the city HUD (city/hud.mjs): where to, which way, on foot or by coach, and who
 // goes. Members left unticked split off on Set off as a party of their own, which stays put.
@@ -82,7 +83,9 @@ export class SettlementTravelUI {
     const scene=this.scene;if(!scene||scene!==canvas.scene)return this.close();
     if(tripActive(this.controller.ride))return this.close();
     const all=this.controller.members(scene),members=all.filter(a=>this.going.has(a.id)),staying=all.filter(a=>!this.going.has(a.id));
-    const notes=Array.from(scene.notes??[]).map(n=>({note:n,rec:n.getFlag(ID,'local')})).filter(x=>x.rec).sort((a,b)=>a.rec.name.localeCompare(b.rec.name));
+    // Places, and KG Transit's stations (city/stations.mjs) shaped like them: n.station marks one.
+    const stations=transitStations(scene).map(s=>({note:{id:`station:${s.id}`,x:s.x,y:s.y,iconSize:48,station:s.id},rec:{name:s.name},station:s}));
+    const notes=[...Array.from(scene.notes??[]).map(n=>({note:n,rec:n.getFlag(ID,'local')})).filter(x=>x.rec),...stations].sort((a,b)=>a.rec.name.localeCompare(b.rec.name));
     this.preview=this.walkPreview=this.coachPreview=null;let issue='';
     if(this.target)try{this.walkPreview=this.controller.preview(scene,this.target,'walk');this.coachPreview=this.controller.preview(scene,this.target,'mixed');}catch(e){issue=e.message;}
     const p=this.coachPreview,coaches=p?.plan.boardingCount??0,byCoach=coaches&&this.mode!=='walk',total=p&&!this.waive?coaches*p.perRider*members.length:0;
@@ -95,7 +98,7 @@ export class SettlementTravelUI {
     const route=this.target&&!issue?`<div class="kgr-city-route"><span>${via.length?`Route through ${via.length} point${via.length===1?'':'s'}`:'Shortest route'}</span>${via.length&&!this.routeEditing?'<button data-act="reset-route" title="Back to the shortest route">Reset</button>':''}<button data-act="edit-route" class="${this.routeEditing?'on':''}" aria-pressed="${!!this.routeEditing}"><i class="fa-solid fa-route"></i> ${this.routeEditing?'Done':'Edit route'}</button></div>${this.routeEditing?'<p class="hint">Click the roads to send the party that way. Drag a point to move it; right-click a point to remove it. Esc when done.</p>':''}`:'';
     const who=all.length>1?`<div class="kgr-city-who"><div class="kgr-city-who-head">Who goes <small>${members.length} of ${all.length}</small></div><div class="kgr-city-members">${all.map(a=>`<label class="${this.going.has(a.id)?'':'off'}"><input type="checkbox" name="member" value="${esc(a.id)}" ${this.going.has(a.id)?'checked':''}><img src="${esc(a.img)}" alt=""><span>${esc(a.name)}</span></label>`).join('')}</div>${staying.length?`<div class="kgr-city-split"><div><i class="fa-solid fa-people-arrows"></i> ${esc(listNames(staying))} ${staying.length===1?'stays':'stay'} here as a new party:<span class="kgr-rule" data-tooltip="On Set off, the unticked members leave this party for a new party token beside it. They do not travel or pay a fare. The travelling party keeps its name. Join them up again with the party tools.">?</span></div><label class="kgr-city-split-name"><input type="text" name="split-name" value="${esc(this.splitName||listNames(staying))}" aria-label="Name of the party that stays"><i class="fa-solid fa-pen" aria-hidden="true"></i></label><small>${esc(party?.name??'The party')} keeps its name.</small></div>`:''}</div>`:'';
     this.el.innerHTML=!this.target?`<p class="kgr-city-choose"><i class="fa-solid fa-location-crosshairs"></i> Click a place on the map, or anywhere along the roads.</p><label class="kgr-sh-search"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i><input type="search" data-place-search placeholder="Or find a place by name" aria-label="Find a place by name" value="${esc(this.search??'')}"></label><div class="kgr-city-matches" data-matches></div><p class="hint">Starting from the party's current location.</p>`:
-      `<div class="kgr-city-destination"><strong>${esc(this.preview?.destination.name??(this.target.note?notes.find(n=>n.note.id===this.target.note)?.rec.name:'Selected map point'))}</strong><button data-act="change">Change</button></div>
+      `<div class="kgr-city-destination"><strong>${esc(this.preview?.destination.name??(this.target.note?notes.find(n=>n.note.id===this.target.note)?.rec.name:this.target.station?notes.find(n=>n.note.station===this.target.station)?.rec.name:'Selected map point'))}</strong><button data-act="change">Change</button></div>
       ${issue?`<p class="kgr-city-issue" role="status">${esc(issue)}${via.length?' <button data-act="reset-route">Reset route</button>':''}</p>`:''}${route}
       <div class="kgr-city-methods"><button data-act="walk" class="${!byCoach?'on':''}" aria-pressed="${!byCoach}" ${!this.walkPreview?'disabled':''}><strong><i class="fa-solid fa-person-walking"></i> On foot</strong><small>${this.walkPreview?cityDuration(this.walkPreview.plan.seconds):'No route'}</small><small>Free</small></button><button data-act="coach" class="${byCoach?'on':''}" aria-pressed="${!!byCoach}" ${!coaches?'disabled':''}><strong><i class="fa-solid fa-horse"></i> By coach<span class="kgr-rule" data-tooltip="Base 5 sp per rider, adjusted by the economy setting. Walking connections are included. Each carriage ride has its own fare.">?</span></strong><small>${coaches?cityDuration(p.plan.seconds):'No coach route'}</small><small>${coaches?(this.waive?'Fare waived':`${coinLabel(p.perRider)} each`):''}</small></button></div>
       ${who}
@@ -110,7 +113,7 @@ export class SettlementTravelUI {
   showMatches(){
     const box=this.el?.querySelector('[data-matches]');if(!box)return;const q=(this.search??'').trim().toLowerCase();
     const list=q?(this.notes??[]).filter(({rec})=>rec.name.toLowerCase().includes(q)).slice(0,8):[];
-    box.innerHTML=list.map(({note:n,rec})=>`<button type="button" data-act="choose" data-note="${esc(n.id)}" class="kgr-sh-row"><span class="kgr-sh-main"><b>${esc(rec.name)}</b></span><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>`).join('')||(q?'<p class="hint">No place by that name.</p>':'');
+    box.innerHTML=list.map(({note:n,rec,station})=>`<button type="button" data-act="choose" ${station?`data-station="${esc(station.id)}"`:`data-note="${esc(n.id)}"`} class="kgr-sh-row">${station?'<span class="kgr-sh-ico"><i class="fa-solid fa-train-subway"></i></span>':''}<span class="kgr-sh-main"><b>${esc(rec.name)}</b>${station?`<small>${esc(stationLines(station)||'Station')}</small>`:''}</span><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>`).join('')||(q?'<p class="hint">No place by that name.</p>':'');
   }
   /** The place marker under a canvas point, if any. */
   noteAt([x,y]){
@@ -128,7 +131,7 @@ export class SettlementTravelUI {
     const view=canvas.app?.view;if(view){if(want&&this.previousCursor===undefined)this.previousCursor=view.style.cursor;view.style.cursor=want?'crosshair':this.previousCursor??'';if(!want)this.previousCursor=undefined;}
     if(!want)return;
     const stop=e=>{e.preventDefault();e.stopImmediatePropagation();};
-    if(want==='choose'){this.offPick=onCanvas({pointerdown:e=>{if(e.button!==0)return;stop(e);const at=canvasPoint(e),n=this.noteAt(at);this.target=n?{note:n.id}:{x:at[0],y:at[1]};this.render();}});return;}
+    if(want==='choose'){this.offPick=onCanvas({pointerdown:e=>{if(e.button!==0)return;stop(e);const at=canvasPoint(e),n=this.noteAt(at);this.target=n?.station?{station:n.station}:n?{note:n.id}:{x:at[0],y:at[1]};this.render();}});return;}
     const right=new RightClick(),hit=at=>{const zoom=canvas.stage.scale.x||1;return(this.target.via??[]).findIndex(p=>Math.hypot(p[0]-at[0],p[1]-at[1])<=14/zoom);};
     this.offPick=onCanvas({
       pointerdown:e=>{const at=canvasPoint(e),i=hit(at);
@@ -168,7 +171,7 @@ export class SettlementTravelUI {
   async action(e){const act=e.target.closest('[data-act]')?.dataset.act;if(!act)return;
     if(act==='close')return this.close();if(act==='roads')return this.openRoads();
     if(act==='change'){this.target=null;this.routeEditing=false;this.render();return;}
-    if(act==='choose'){this.target={note:e.target.closest('[data-note]').dataset.note};this.search='';this.render();return;}
+    if(act==='choose'){const row=e.target.closest('[data-act="choose"]');this.target=row.dataset.station?{station:row.dataset.station}:{note:row.dataset.note};this.search='';this.render();return;}
     if(act==='edit-route'){this.routeEditing=!this.routeEditing;this.render();return;}
     if(act==='reset-route'){this.target={...this.target,via:[]};this.routeEditing=false;this.render();return;}
     if(act==='walk'||act==='coach'){this.mode=act;this.render();return;}

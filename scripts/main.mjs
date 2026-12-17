@@ -35,7 +35,7 @@ import {writeQueue} from './write-queue.mjs';
 import {requestCoalescer} from './sync-requests.mjs';
 import {journeyKey} from './journey-state.mjs';
 import {nextPartyStop} from './party-schedule.mjs';
-import {focusedScene,partyScene,journeyScenes,sceneParties,partyLabel,partyMeta} from './party-groups.mjs';
+import {focusedScene,partyScene,journeyScenes,sceneParties,partyLabel,partyMeta,groupMembers} from './party-groups.mjs';
 import {PartyManager} from './party-manager.mjs';
 import {PartyPortraits,PartyInterface} from './party-ui.mjs';
 import {SiteParty,sceneLevel} from './party-battlemap.mjs';
@@ -1429,7 +1429,8 @@ Hooks.once("init", () => {
     generate: () => openGenerator(),
     /** Local maps: make(scene), settings(scene), convert(scene, place). */
     localMaps,
-    parties:{groups:(scene=canvas.scene)=>sceneParties(scene),focus:(id,scene=canvas.scene)=>focusParty(id,scene),split:token=>partyInterface.open(token.document??token),merge:(left,right)=>partyInterface.open(left.document??left,right.document??right),link:party=>siteParty.setLinked(party.document??party,true),unlink:party=>siteParty.setLinked(party.document??party,false),level:(scene=canvas.scene)=>sceneLevel(scene)},
+    // members(group): the party's people (KG Transit boards them as a party, 0.99.34).
+    parties:{groups:(scene=canvas.scene)=>sceneParties(scene),members:actor=>groupMembers(actor),focus:(id,scene=canvas.scene)=>focusParty(id,scene),split:token=>partyInterface.open(token.document??token),merge:(left,right)=>partyInterface.open(left.document??left,right.document??right),link:party=>siteParty.setLinked(party.document??party,true),unlink:party=>siteParty.setLinked(party.document??party,false),level:(scene=canvas.scene)=>sceneLevel(scene)},
     localMapRenderer: { status: () => localMapRenderer.status() },
     settlementTransit:{open:(target,scene=canvas.scene)=>cityTravel.open(scene,target),editRoads:()=>cityTravel.openRoads(),preview:(target,mode='walk',scene=canvas.scene)=>cityTravel.fleet.selected(scene).preview(scene,target,mode),start:(target,options,scene=canvas.scene)=>cityTravel.fleet.selected(scene).start(scene,target,options),status:()=>structuredClone(cityTravel.fleet.state())},
     mapAssets,

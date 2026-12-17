@@ -16,6 +16,7 @@ import { shellHead, shellSection } from "../ui-shell.mjs";
 import { CATEGORIES } from "../local-places.mjs";
 import { cityDuration, cityPosition, project } from "./routing.mjs";
 import { cityFeetPerPixel } from "./transit.mjs";
+import { transitStations, stationLines } from "./stations.mjs";
 
 const ID = "kg-realms";
 const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
@@ -55,6 +56,10 @@ export class CityHud {
     const soon = () => this.render();
     for (const h of ["updateToken", "createToken", "deleteToken", "updateNote", "createNote", "deleteNote", "updateActor"]) Hooks.on(h, (doc) => { if (this.el && cityHudChange(h, doc)) this.later(); });
     Hooks.on("updateUser", (user, changes) => { if (foundry.utils.hasProperty(changes, `flags.${ID}.cityAsk`)) this.later(); });
+    // KG Transit's stations (city/stations.mjs): its API arrives at "ready", after the first canvas;
+    // its network is a scene flag, so an edit there changes the stations listed.
+    Hooks.once("ready", () => this.later());
+    Hooks.on("updateScene", (scene, changes) => { if (this.el && scene === canvas.scene && foundry.utils.hasProperty(changes, "flags.kg-transit")) this.later(); });
     // The clock moving changes only the time shown: not a rebuild of the HUD (each second, with Calendaria).
     Hooks.on("updateWorldTime", () => { if (this.view === "rest" && !this.el?.classList.contains("kgr-editing")) this.#clock(); });
     // Clicking a party's token: that party (at rest), or that journey (travelling).
@@ -179,6 +184,14 @@ export class CityHud {
     return Array.from(canvas.scene?.notes ?? []).map((n) => ({ n, rec: n.getFlag(ID, "local") })).filter(({ rec }) => rec && rec.category !== "district" && (rec.visibility === "discovered" || (gm && !rec.visibility)));
   }
 
+  /** KG Transit's stations on this map, shaped like places (0.99.34, city/stations.mjs). Shown to everyone, as on the map. */
+  stationPlaces() {
+    return transitStations(canvas.scene).map((s) => ({ n: { id: `station:${s.id}`, x: s.x, y: s.y }, rec: { name: s.name, category: "station" }, station: s }));
+  }
+
+  /** Places and stations, for the lists. */
+  #destinations() { return [...this.places(), ...this.stationPlaces()]; }
+
   #rest() {
     this.view = "rest";
     const scene = canvas.scene, map = scene.getFlag(ID, "localMap"), token = this.partyToken(), gm = game.user.isGM, primary = isPrimaryGM();
@@ -235,7 +248,8 @@ export class CityHud {
     return Math.max(1, Math.round(d * fpp * 1.3 / (mph * 5280 / 60)));
   }
 
-  #row({ n, rec }, at, ask = null) {
+  #row({ n, rec, station }, at, ask = null) {
+    if (station) return this.#stationRow(station, at);
     const cat = CATEGORIES[rec.category] ?? CATEGORIES.other, gm = isPrimaryGM(), mins = at ? this.#walk(Math.hypot(n.x - at[0], n.y - at[1])) : null;
     const who = ask ? ask.users.map((u) => game.users.get(u)).filter(Boolean) : [];
     const mine = who.some((u) => u.isSelf);
@@ -246,9 +260,18 @@ export class CityHud {
     return `<div class="kgr-sh-row ${who.length ? "asked" : ""}" data-note="${esc(n.id)}"><span class="kgr-sh-ico"><i class="fa-solid ${cat.icon}"></i></span><span class="kgr-sh-main"><b>${esc(rec.name)}</b><small>${sub}</small></span>${faces}${button}</div>`;
   }
 
+  /** A KG Transit station: its lines and the walk; the primary GM can send the party there (Board opens on arrival). */
+  #stationRow(s, at) {
+    const mins = at ? this.#walk(Math.hypot(s.x - at[0], s.y - at[1])) : null;
+    const dots = (s.lines ?? []).map((l) => `<i class="kgr-city-line-dot" style="--c:${esc(l.color ?? "#999")}" data-tooltip="${esc(l.name)}"></i>`).join("");
+    const sub = [stationLines(s) || "Station", mins ? `${mins} min walk` : null].filter(Boolean).join(" / ");
+    const button = isPrimaryGM() ? `<button type="button" data-act="go-station" data-station="${esc(s.id)}" title="Go to the station; the Board window opens on arrival">Go</button>` : "";
+    return `<div class="kgr-sh-row kgr-city-station" data-station="${esc(s.id)}"><span class="kgr-sh-ico"><i class="fa-solid fa-train-subway"></i></span><span class="kgr-sh-main"><b>${esc(s.name)}${dots}</b><small>${esc(sub)}</small></span>${button}</div>`;
+  }
+
   #nearby(at, asks) {
     const box = this.el?.querySelector("[data-nearby]"); if (!box) return;
-    const places = this.places(), asked = new Map(asks.map((a) => [a.note, a]));
+    const places = this.#destinations(), asked = new Map(asks.map((a) => [a.note, a]));
     const sorted = places.filter(({ n }) => !asked.has(n.id)).sort((a, b) => at ? Math.hypot(a.n.x - at[0], a.n.y - at[1]) - Math.hypot(b.n.x - at[0], b.n.y - at[1]) : a.rec.name.localeCompare(b.rec.name));
     const pinned = asks.map((a) => places.find(({ n }) => n.id === a.note) ? [places.find(({ n }) => n.id === a.note), a] : null).filter(Boolean);
     const shown = this.allPlaces ? sorted : sorted.slice(0, 5);
@@ -259,7 +282,7 @@ export class CityHud {
   #matches() {
     const box = this.el?.querySelector("[data-matches]"); if (!box) return;
     const q = (this.query ?? "").trim().toLowerCase(), token = this.partyToken(), at = token ? centre(token) : null;
-    const list = q ? this.places().filter(({ rec }) => rec.name.toLowerCase().includes(q)).slice(0, 8) : [];
+    const list = q ? this.#destinations().filter(({ rec }) => rec.name.toLowerCase().includes(q)).slice(0, 8) : [];
     box.innerHTML = list.map((p) => this.#row(p, at)).join("") || (q ? '<p class="hint">No place you know by that name.</p>' : "");
   }
 
@@ -334,6 +357,7 @@ export class CityHud {
     if (act === "show-token") { const t = canvas.scene.tokens.get(b.dataset.token); if (t) { const [x, y] = centre(t); await canvas.animatePan({ x, y, duration: 500 }); } return; }
     if (act === "plan") return this.travel.open(canvas.scene, null, { party: this.partyToken()?.actor.id });
     if (act === "go") { await this.clearAsks(b.dataset.note); return this.travel.open(canvas.scene, { note: b.dataset.note }, { party: this.partyToken()?.actor.id }); }
+    if (act === "go-station") return this.travel.open(canvas.scene, { station: b.dataset.station }, { party: this.partyToken()?.actor.id });
     if (act === "clear-ask") return this.clearAsks(b.dataset.note);
     if (act === "ask") {
       const mine = game.user.getFlag(ID, "cityAsk");

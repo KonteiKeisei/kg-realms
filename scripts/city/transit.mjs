@@ -1,6 +1,7 @@
 import {isPrimaryGM,authorityChange} from '../authority.mjs';
 import {selectPartyTokens} from '../party-token.mjs';
 import {selectedParty,groupMembers} from '../party-groups.mjs';
+import {transitStation,transitDrivingClock,boardAtStation} from './stations.mjs';
 import {buildCityGraph,planCityRoute,joinCityPlans,snapToRoad,cityPosition,boardedCoaches,CITY_SPEEDS} from './routing.mjs';
 import {farePerRider,payFare,BASE_FARE_CP,walletFingerprint} from './money.mjs';
 const ID='kg-realms';
@@ -66,6 +67,8 @@ export class CityTransit {
   }
   destination(scene,target){
     if(target.note){const note=scene.notes.get(target.note),rec=note?.getFlag(ID,'local');if(!rec)throw Error('That destination was removed. Choose another place.');return{x:note.x,y:note.y,note:note.id,name:rec.visibility==='hidden'?'Chosen destination':rec.name};}
+    // A KG Transit station (city/stations.mjs): reached like a place; arriving there offers the trains.
+    if(target.station){const s=transitStation(scene,target.station);if(!s)throw Error('That station was removed, or KG Transit is off on this scene. Choose another place.');return{x:s.x,y:s.y,station:s.id,name:s.name};}
     const d=scene.dimensions,x=Number(target.x),y=Number(target.y),sx=d?.sceneX??0,sy=d?.sceneY??0;
     if(!Number.isFinite(x)||!Number.isFinite(y)||x<sx||y<sy||x>sx+scene.width||y>sy+scene.height)throw Error('Choose an endpoint inside the settlement map.');
     return{x,y,name:'Selected map point'};
@@ -135,7 +138,9 @@ export class CityTransit {
     return this.exclusive(async()=>{
       if(!isPrimaryGM())throw Error('Only the primary GM can begin settlement travel.');
       if(tripActive(this.ride))throw Error('Finish or stop the current settlement trip first.');
-      if(game.modules?.get('kg-transit')?.active&&game.settings.settings?.has('kg-transit.activeRide')&&game.settings.get('kg-transit','activeRide')?.id)throw Error('Finish the current KG Transit ride before beginning settlement travel.');
+      // A KG Transit ride or flight runs the world clock (with KG Realms, rides are kept per party, so
+      // its single activeRide setting no longer tells): one clock at a time.
+      if(transitDrivingClock())throw Error('Finish the current KG Transit ride before beginning settlement travel.');
       this.fleet?.assertRiders(this.partyId,this.members(scene).map(a=>a.id));
       const preview=this.preview(scene,target,mode);if(quote&&quote!==preview.quote)throw Error('The party, roads, speed or fare changed. Review the updated route before departing.');
       const roster=new Map(this.members(scene).map(a=>[a.id,a])),riders=[...new Set(riderIds)].map(id=>roster.get(id));
@@ -186,7 +191,7 @@ export class CityTransit {
       if(!isPrimaryGM()||this.action||this.ride.id!==ride.id||this.ride.phase!=='travelling')return;
       const done=committed()+ahead()>=ride.plan.seconds-1e-6,at=Math.min(ride.plan.seconds,committed()+ahead());
       this.lastMove=now;await this.moveTokens(ride,at,done?400:MOVE_MS);
-      if(done&&isPrimaryGM()&&!this.action&&this.ride.id===ride.id){this.pending=0;await this.write({...ride,phase:'complete',elapsed:ride.plan.seconds});}
+      if(done&&isPrimaryGM()&&!this.action&&this.ride.id===ride.id){this.pending=0;await this.write({...ride,phase:'complete',elapsed:ride.plan.seconds});this.arrived(ride);}
     }finally{this.busy=false;}
   }
   /** Wait for a step in progress (this trip's, or the fleet's). */
@@ -226,8 +231,13 @@ export class CityTransit {
     if(rest)await game.time.advance(rest,{kgRealmsCityRide:ride.id});if(wasRunning)cal.start();
     if(!isPrimaryGM()||this.ride.id!==ride.id)return;
     await this.moveTokens(ride,ride.plan.seconds,600);this.pending=0;
-    await this.write({...this.ride,phase:'complete',elapsed:ride.plan.seconds});
+    await this.write({...this.ride,phase:'complete',elapsed:ride.plan.seconds});this.arrived(ride);
   });}
+  /** The trip is over at its destination (the primary GM, once): at a KG Transit station, offer the trains. */
+  arrived(ride){
+    const station=ride?.destination?.station;if(!station||!isPrimaryGM())return;
+    boardAtStation({scene:game.scenes.get(ride.scene),stationId:station,tokenId:ride.tokens?.[0]?.id,name:ride.destination.name});
+  }
   async stop(reason='Stopped here'){
     return this.exclusive(async()=>{
       if(!isPrimaryGM())throw Error('Only the primary GM can stop this trip.');await this.idle();let ride=this.ride;if(!isPrimaryGM()||!tripActive(ride))return;

@@ -111,8 +111,8 @@ test('NPC companions in the designated party roster are riders too',async()=>{
   await f.controller.start(f.scene,{x:2000,y:0},{mode:'mixed',riderIds:['a','b']});assert.equal(f.controller.ride.fare.total,100);assert.equal(walletValue(f.actors.get('b').system.currency),50);
 });
 test('an existing KG Transit ride cannot run a second settlement travel clock',async()=>{
-  const f=setup();game.modules=new Map([['kg-transit',{active:true}]]);game.settings.settings=new Map([['kg-transit.activeRide',{}]]);
-  const get=game.settings.get;game.settings.get=(m,k)=>m==='kg-transit'&&k==='activeRide'?{id:'rail-trip'}:get(m,k);
+  // 0.99.34: KG Transit says so itself (api.drivingClock: any ride or flight); with KG Realms its rides are per party, not its activeRide setting.
+  const f=setup();game.modules=new Map([['kg-transit',{active:true,api:{drivingClock:()=>true}}]]);
   await assert.rejects(()=>f.controller.start(f.scene,{x:2000,y:0},{mode:'walk',riderIds:['a']}),/current KG Transit ride/);assert.equal(f.batches(),0);
 });
 test('stopping before reaching the first coach refunds the booked fare',async()=>{

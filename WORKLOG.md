@@ -3,6 +3,12 @@
 Shared between Claude Code and Codex. Newest entry at the top.
 Read this before you edit. Add an entry before you start, and update it when you finish.
 
+## 2026-12-17 14:45 | Claude | done
+Task: KG Transit stations as settlement travel places; Board opens on arrival at a station; party members exposed for KG Transit; settlement travel guard against KG Transit party rides. Paired with kg-transit 4.10.0.
+Files: scripts/city/hud.mjs, scripts/city/ui.mjs, scripts/city/transit.mjs, scripts/city/stations.mjs (new), scripts/main.mjs (api.parties.members), styles/realms.css, tests/city-transit-stations.test.mjs (new), tests/city-transit.test.mjs, module.json, CHANGELOG.md, dist/
+Result: Built dist/kg-realms v0.99.34.zip and patch (11 files since v0.99.32, covers 0.99.33 too). npm test: 1119 pass, 0 fail. Committed on main, not pushed. 0.99.33 also committed, not pushed or released.
+Left: Untested in Foundry (v13 and v14). Push and GitHub releases for 0.99.33/0.99.34 await approval. Players see stations but cannot "Ask to go" to one (asks are note based). debug.log and work/ untracked, not mine.
+
 ## 2026-12-17 14:10 | Claude | done
 Task: Coach view black: cityCarriageSound no longer registered (fleet.install dropped it), sound() throws and kills the draw loop. Ship city-carriage.ogg as the default ride sound.
 Files: scripts/city/fleet.mjs, scripts/city/transit.mjs, scripts/city/ride-view.mjs, tools/package.py, .gitignore, assets/media/city-carriage.ogg, tests/release-media.test.mjs, module.json, CHANGELOG.md, dist/

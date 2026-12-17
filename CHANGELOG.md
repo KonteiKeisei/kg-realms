@@ -1,5 +1,11 @@
 # KG Realms changelog
 
+## 0.99.34: KG Transit stations are places to travel to
+
+- With KG Transit 4.10, its stations show among the places in settlement travel: in Nearby and the search, with their lines, and clickable on the map when choosing where to go. Send the party to one and, when it arrives, KG Transit's Board window opens with that party chosen. If it cannot open there (another GM runs KG Transit, or you are viewing another scene), a notice says where the party is.
+- KG Transit now treats KG Realms parties as parties (it only knew KG Cities before), so boarding at a station finds the party token and its members, instead of "No player-owned characters have tokens on this scene". This part needs KG Transit 4.10.
+- Settlement travel waits while a KG Transit ride or flight runs the clock. The old check read a setting KG Transit no longer uses once parties ride separately.
+
 ## 0.99.33: The coach view draws again, with its sound
 
 - The coach view stayed black for the whole ride. Since settlement travel moved to one trip per party, the "Carriage ride sound" setting was no longer registered, and reading it stopped the view before it drew anything. The setting is back in Configure Settings, and a sound problem can no longer blank the view.

@@ -1869,6 +1869,8 @@ body.kgr-in-combat .kgr-backbar { display: none; }
 .kgr-city-hud .kgr-city-speed button:last-child { border-right: 0; }
 .kgr-city-hud .kgr-city-speed button.on { background: var(--kgr-accent-soft); color: var(--kgr-gold-text); }
 /* The coach view drawer: under the HUD, at its width */
+/* KG Transit stations among the places (0.99.34): a dot in each line's colour. */
+.kgr-city-line-dot { display: inline-block; width: 8px; height: 8px; margin-left: 5px; border-radius: 50%; background: var(--c); vertical-align: middle; box-shadow: 0 0 0 1px rgba(0,0,0,.45); }
 .kgr-city-drawer { flex: 0 0 auto; border-top: 1px solid var(--kgr-line); background: #120f0c; }
 .kgr-city-drawer-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--kgr-muted-2); font-weight: 700; }
 .kgr-city-drawer-head .kgr-sh-sp { flex: 1; }
