@@ -1,5 +1,9 @@
 # KG Realms changelog
 
+## 0.99.32: Travel to a spot on a local map
+
+- Setting off to a blank spot on a local map (not a place) failed with "Cannot read properties of undefined (reading 'scene')" and the trip never began. It now sets off.
+
 ## 0.99.31: Local map pins line up on v14
 
 - On Foundry v14, local map pins were drawn half an icon away from where hover and clicks register, so hovering, clicking and dragging pins missed, worst on maps with large markers. Markers now sit on their hover and click area again. Foundry v13 is unchanged.
@@ -166,7 +170,7 @@
 
 - Each approach is a card in the GM's panel: drag it onto a character to set up that roll for them this stage. Their player sees it at once as skill buttons with their bonus (and the DC if the challenge shows DCs), never the approach's text. Cards can be dropped at any time as the stage goes on, more than one per character.
 - A Something else card: dropped on a character, it opens a form on their row. Automatic gives Success and Failure; Roll sets up a roll of your own, any skill or ability check at the DC you choose. Then the note: shown on the card for Automatic, for the GM only with Roll.
-- A set-up roll shows on the character's row for the GM, with a button for each skill to roll it (the system's roll dialog) and an × to take it off. The player can roll it from their own box.
+- A set-up roll shows on the character's row for the GM, with a button for each skill to roll it (the system's roll dialog) and an Ã— to take it off. The player can roll it from their own box.
 - Roll all, in the GM's bar: rolls every set-up roll not yet rolled, one after another, each with the character's best skill on it, no dialogs. It stops as soon as the challenge is won or lost.
 - Moving on with rolls set up and not rolled asks first; they're dropped at the next stage. Removing a character drops theirs.
 - Gone: the Call for rolls button (0.98.3) and Roll for them. Setting up a roll replaces both.
@@ -180,7 +184,7 @@
 ## 0.98.4: skill challenges, the GM chooses who takes part
 
 - A skill challenge now starts with nobody taking part. The GM's panel lists who can be added: the characters on the scene, then every character a player owns. Each has an Add button, and there is Add everyone.
-- Each character taking part has a remove button (the ×). What they already did still counts, and they show under "Who did what" at the end. They can be added back.
+- Each character taking part has a remove button (the Ã—). What they already did still counts, and they show under "Who did what" at the end. They can be added back.
 - Fixed: Skip could not be undone, and with every character on the scene put in at the start, the only way to leave someone out was to skip them stage after stage. A skipped character now has Undo skip, and they can act again that stage.
 - Only those taking part count toward "still to act" and "everyone must act first", and only they get the outcome's effects. A player whose character isn't in sees the tracks, and "The GM is choosing who takes part." until it is.
 - Test this challenge starts the same way, with nobody in, so adding, removing and undoing a skip can be tried before a real run.
@@ -208,7 +212,7 @@
 
 ## 0.97.9: watch rolls without the die
 
-- A watch's encounter roll is made in the background and its result shown at once, as a line (such as '3 on 1d4 · A quiet watch.', in red when something lurks). The tumbling die and its two-second wait are gone. The die was restarted by every clock redraw, timed against each computer's own clock (so players saw it late, skip or land at once), and redrawn every frame with a shadow over the blurred panel.
+- A watch's encounter roll is made in the background and its result shown at once, as a line (such as '3 on 1d4 Â· A quiet watch.', in red when something lurks). The tumbling die and its two-second wait are gone. The die was restarted by every clock redraw, timed against each computer's own clock (so players saw it late, skip or land at once), and redrawn every frame with a shadow over the blurred panel.
 
 ## 0.97.8: grouped stops and stop names
 
@@ -258,7 +262,7 @@
 ## 0.97.0: skill challenges
 
 - **Skill challenges** on a Site or local map (a theater or battlemap scene): the party needs a number of successes before a number of failures, across stages run in order. Open the builder from the Token tools ("Skill challenge"), the Scenes sidebar's menu or Scene Config.
-- **The builder**: the name, a hook read aloud at the start, the goal (successes before failures, and partial success from a set number when the last stage ends) and the rules: **No repeats** (a character uses each skill or check once in the whole challenge), **Spells can count** (players can ask; the GM decides), **Show DCs to players**, **Everyone must act** (before a stage can end). Each stage has its read-aloud text and its approaches: one or more skills or ability checks at one DC, and what each does in the scene. A stage can list spells that count, and what an allowed spell does: an automatic success, DC −2, or advantage. Each ending (full success, partial success, failure) has its text and its effects: items (drop them in), journal entries, damage with a save, exhaustion and time.
+- **The builder**: the name, a hook read aloud at the start, the goal (successes before failures, and partial success from a set number when the last stage ends) and the rules: **No repeats** (a character uses each skill or check once in the whole challenge), **Spells can count** (players can ask; the GM decides), **Show DCs to players**, **Everyone must act** (before a stage can end). Each stage has its read-aloud text and its approaches: one or more skills or ability checks at one DC, and what each does in the scene. A stage can list spells that count, and what an allowed spell does: an automatic success, DC âˆ’2, or advantage. Each ending (full success, partial success, failure) has its text and its effects: items (drop them in), journal entries, damage with a save, exhaustion and time.
 - **Import and Export** in the builder save a challenge as a `.json` file and load one back, onto any scene or into another world. An imported challenge's items and journals keep their links; any this world doesn't have are named, and marked "not found" on their outcome, so you can drop in your own.
 - **Running it**: one panel at the top for the GM and the players on that scene. Everyone sees the success and failure tracks, the stages, and the stage's text and approaches. Each player picks how their character helps, with their own bonus on each skill (a used one is crossed out), and rolls with the system's dialog. They can ask for a spell to count instead; the GM allows it, lowers the DC by 2, or says it's not enough. The GM sees every DC and everyone's state, rolls for anyone (a character with no player online shows "No player online"), skips anyone, adds a success or failure of their own, moves to the next stage and can end it early.
 - **The ending** shows for everyone: full success at the goal, failure at the failure limit, and when the last stage ends without either, partial success from its threshold, else failure. The GM gives items to a chosen character, posts a card with dnd5e's save and damage buttons, adds exhaustion to everyone, moves the clock on, and posts a summary card with who did what and any journal links.
@@ -724,8 +728,8 @@ Also in this release:
 
 ## 0.83.3: places show at a useful zoom
 
-- **Fixed:** on a made world, places appeared only when zoomed far in, because the zooms were Toril's. They now follow the map's own size: rank 4 places show at about the whole-map view, and every place from half the picture's full size. Faerûn's are unchanged.
-- **Fixed:** searching for a place could land where its marker was still hidden. Search now switches to the place's layer and zooms close enough to show it, whatever its rank. A closer view stays as it is. On Faerûn this lands one zoom level closer than before, because its rank 5 places need it.
+- **Fixed:** on a made world, places appeared only when zoomed far in, because the zooms were Toril's. They now follow the map's own size: rank 4 places show at about the whole-map view, and every place from half the picture's full size. FaerÃ»n's are unchanged.
+- **Fixed:** searching for a place could land where its marker was still hidden. Search now switches to the place's layer and zooms close enough to show it, whatever its rank. A closer view stays as it is. On FaerÃ»n this lands one zoom level closer than before, because its rank 5 places need it.
 - The crosshairs on the Places list and on place cards do the same.
 
 ## 0.83.2: code review fixes
@@ -734,7 +738,7 @@ Fixes from a full code review.
 
 - **Fixed:** a party crossing into a new biome rebuilt the whole realm map for everyone viewing it.
 - **Fixed:** a settlement opened before any realm map could read the wrong land under it, and so get the wrong weather and winter picture. Biome zones you drew were not affected.
-- **Fixed:** biome climates could be added twice at once, duplicating zones. They now go in one run at a time, after Calendaria has started and any module's calendar is set, so Faerûn's first load no longer adds them to Gregorian first.
+- **Fixed:** biome climates could be added twice at once, duplicating zones. They now go in one run at a time, after Calendaria has started and any module's calendar is set, so FaerÃ»n's first load no longer adds them to Gregorian first.
 - **Fixed:** a biome zone outlived its place. It now goes when the place is deleted or removed from the map, or stops being a land area with a closed border on Geography, and you are told. Restoring a removed place does not bring the zone back: press Make biome zone again.
 - **Fixed:** a scene reached only through a link in text exported with player tokens and journey data, without its actors or the id its links need. It now exports like every other scene, with what it links to.
 - **Fixed:** wildcard token art (tokens/wolf/*.webp) was reported missing on export. All its files now go into the module and the wildcard still works.
@@ -830,7 +834,7 @@ Fixes from a full code review.
   - A place shows only on its own layer. The journey, roads and rivers show on every layer. Road and Trail names are on no layer (roads carry their own names).
 - **Shape and Layer** (map editor, Places tab, on the selected place): a place is a Point, an Area or a Line, on Places, Realms or Geography. Its type gives the default (an Island is a point, a Kingdom an area, a River a line); each can be changed for one place.
 - **Drawing a border:** Draw border, then click the map to add corners. Click the first corner to close it (an area), or press Enter or double-click to leave its ends apart (a line: a strait, a mountain spine, a border line). Drag a corner to move it, click an edge to add one, right-click a corner (or select it and press Delete) to remove it. Open the shape, Close the shape and Remove border do as they say.
-- Faerûn's 102 area records (regions, lakes, seas) show as their rectangles until a border is drawn.
+- FaerÃ»n's 102 area records (regions, lakes, seas) show as their rectangles until a border is drawn.
 - Hovering an area's name opens its place card, as a place's name does.
 - Exported places carry their shape, layer and border.
 - tools/preview.html?layer=realms (or geo, places) shows a layer outside Foundry.
@@ -843,8 +847,8 @@ Fixes from a full code review.
 
 ## 0.75.6: each world's map files and lore are its own
 
-- **Each world's map files are its own.** The map files window (Ctrl+Shift+M) names the world on screen, and each world's map is streamed or saved on its own. A player who saved Faerûn's map to a folder saw nothing on a world made from your own map: KG Realms read only from the folder, which held Faerûn's tiles. Now a world not saved in the folder streams from the server, and a world saved there still reads only its saved files (a missing one is a repair, as before). One folder holds every world's saved files. A choice saved before this version stays Faerûn's.
-- **The Rules tab's sea lore is the world's.** "Sword Coast winds", the Moonshae current and the storm season showed in every world. The tab now gives the general rule for winds and currents; a world module adds its own lore (KG Realms: Faerûn 1.0.2 brings the Sword Coast's back).
+- **Each world's map files are its own.** The map files window (Ctrl+Shift+M) names the world on screen, and each world's map is streamed or saved on its own. A player who saved FaerÃ»n's map to a folder saw nothing on a world made from your own map: KG Realms read only from the folder, which held FaerÃ»n's tiles. Now a world not saved in the folder streams from the server, and a world saved there still reads only its saved files (a missing one is a repair, as before). One folder holds every world's saved files. A choice saved before this version stays FaerÃ»n's.
+- **The Rules tab's sea lore is the world's.** "Sword Coast winds", the Moonshae current and the storm season showed in every world. The tab now gives the general rule for winds and currents; a world module adds its own lore (KG Realms: FaerÃ»n 1.0.2 brings the Sword Coast's back).
 
 ## 0.75.5
 

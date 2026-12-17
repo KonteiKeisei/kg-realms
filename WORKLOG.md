@@ -3,6 +3,12 @@
 Shared between Claude Code and Codex. Newest entry at the top.
 Read this before you edit. Add an entry before you start, and update it when you finish.
 
+## 2026-12-17 13:19 | Claude | working
+Task: Release 0.99.32 (the clearAsks fix).
+Files: module.json, CHANGELOG.md, dist/, WORKLOG.md
+Result:
+Left:
+
 ## 2026-12-17 13:15 | Claude | done
 Task: Settlement travel to a blank spot (no place) fails at Set off: CityHud.clearAsks(undefined) reads .scene of a missing ask.
 Files: scripts/city/hud.mjs, tests/city-clear-asks.test.mjs (new), WORKLOG.md
