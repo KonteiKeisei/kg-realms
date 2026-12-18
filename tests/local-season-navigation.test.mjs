@@ -38,6 +38,59 @@ test("season changes never repopulate bundled Scene Background fields", async ()
   delete globalThis.game;
 });
 
+test("local map settings browse, save and clear a custom winter image on a bundled map", async () => {
+  const scene = seasonalScene();
+  scene.name = "Luskan";
+  scene.grid = {size: 100, distance: 5, units: "ft"};
+  let map = scene.getFlag("kg-realms", "localMap");
+  const summer = map.seasons.summer;
+  const winter = "worlds/example/luskan-winter.webp";
+  const browsed = [];
+  scene.setFlag = async (scope, key, value) => { map = scene.flags[scope][key] = value; };
+  scene.update = async changes => { scene.background.src = changes["background.src"]; };
+  globalThis.game = {user: {isGM: true}, settings: {get: () => ""}};
+  globalThis.foundry = {
+    utils: {escapeHTML: String},
+    applications: {
+      apps: {FilePicker: {implementation: class {
+        constructor(options) { this.options = options; }
+        render() {
+          browsed.push([this.options.type, this.options.current]);
+          this.options.callback(winter);
+        }
+      }}},
+      api: {DialogV2: {wait: async options => {
+        const elements = {
+          summer: {value: map.seasons.summer}, winter: {value: map.seasons.winter},
+          markerScale: {value: "1"}, iconPack: {value: ""}
+        };
+        const form = {elements};
+        const button = {form, dataset: {season: "winter"}};
+        options.render(null, {element: {querySelectorAll: () => [button]}});
+        assert.match(options.content, /Summer image/);
+        assert.match(options.content, /Winter image/);
+        if (browsed.length) elements.winter.value = "";
+        else button.onclick();
+        return options.buttons.find(entry => entry.action === "save").callback(null, {form});
+      }}}
+    }
+  };
+  try {
+    const maps = new LocalMaps({getRealmPlaces: async () => [], enabled: () => true, isWinter: async () => true});
+    const originalWinter = map.seasons.winter;
+    await maps.settings(scene);
+    assert.deepEqual(browsed, [["image", originalWinter]]);
+    assert.deepEqual(map.seasons, {summer, winter});
+    assert.equal(scene.background.src, winter);
+    await maps.settings(scene);
+    assert.equal(map.seasons.winter, "");
+    assert.equal(scene.background.src, summer);
+  } finally {
+    delete globalThis.game;
+    delete globalThis.foundry;
+  }
+});
+
 test("baseline background retirement is idempotent and preserves custom images and coordinates", async () => {
   const baseline = seasonalScene("modules/kg-realms-faerun/assets/maps/luskan-summer.webp");
   const custom = {...seasonalScene("worlds/private/custom.webp"), id: "custom"};

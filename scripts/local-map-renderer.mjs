@@ -65,12 +65,17 @@ export function mapAsset(scene, assets = index().bySource, fallback = index().de
   return selected?.presetId&&selected.presetId!==local.presetId?null:selected??null;
 }
 
+export function seasonalMapAsset(base, src) {
+  if (!base || !src) return null;
+  const seasonal = index().bySource.get(assetPath(src));
+  return seasonal?.city === base.city ? seasonal : null;
+}
+
 export async function resolveMapAsset(scene, seasonSource) {
   const base = mapAsset(scene);
   if (!base || !seasonSource) return resolveLocalLods(base);
   const src = await seasonSource(scene);
-  const seasonal = index().bySource.get(assetPath(src));
-  return resolveLocalLods(seasonal?.city === base.city ? seasonal : base);
+  return resolveLocalLods(seasonalMapAsset(base, src) ?? base);
 }
 
 export function chunkPlacement(tile, asset, dimensions) {

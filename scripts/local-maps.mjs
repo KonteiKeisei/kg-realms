@@ -13,7 +13,7 @@ import { onlyJourneyProgress } from "./journey-state.mjs";
 import {sceneContextEntry} from './foundry-compat.mjs';
 import { settlementAmbience } from "./scene-ambience.mjs";
 import {settlementEntrances} from './settlement-entry.mjs';
-import { mapAsset } from "./local-map-renderer.mjs";
+import { mapAsset, seasonalMapAsset } from "./local-map-renderer.mjs";
 import { dockSceneTrail, observeMapUi } from "./ui-docking.mjs";
 import {ICON_PACKS,iconPackOverride,worldIconPack,resolvedIconPack,iconPackOptions,markerCanvas,markerFontFamily} from './local-icon-packs.mjs';
 
@@ -588,18 +588,46 @@ export class LocalMaps {
     const suggest = check.suggest ? `<p class="hint"><i class="fa-solid fa-triangle-exclamation"></i> A ${esc((place?.class ?? "place").toLowerCase())} is usually about ${across(check.expectFt)} across. Suggested: ${grid.size} px = ${check.suggest.distance} ${check.suggest.units}.</p>
       <label class="checkbox"><input type="checkbox" name="applyScale"> Use the suggested scale</label>` : "";
     const unplaced = map.unplaced ?? [];
+    const seasonFields = ["summer", "winter"].map(season => {
+      const label = season === "summer" ? "Summer image" : "Winter image";
+      return `<div class="form-group"><label for="kgr-local-${season}">${label}</label>
+        <div class="form-fields">
+          <input type="text" id="kgr-local-${season}" name="${season}" value="${esc(map.seasons?.[season])}">
+          <button type="button" class="icon fa-solid fa-file-import" data-season="${season}" aria-label="Browse for ${label.toLowerCase()}" title="Browse for ${label.toLowerCase()}"></button>
+        </div></div>`;
+    }).join("");
     const result = await RealmDialog.wait({
       window: { title: `Local map: ${scene.name}` },
       content: `<p><b>${esc(scene.name)}</b> is the local map of <b>${esc(map.name)}</b>${place ? ` (${esc(place.class ?? "")})` : ""}.</p>
         <div class="form-group"><label>Scale</label><p>${scaleLine}</p></div>${suggest}
         <div class="form-group"><label>Marker size</label><input type="range" name="markerScale" min="0.5" max="3" step="0.1" value="${map.markerScale ?? 1}"></div>
         <div class="form-group"><label>Icon pack</label><select name="iconPack">${[['',`Use world default (${ICON_PACKS[worldIconPack()]})`],...iconPackOptions()].map(([value,label])=>`<option value="${value}" ${(iconPackOverride(map.iconPack)??'')===value?'selected':''}>${label}</option>`).join('')}</select><p class="hint">Default for places on this map. Individual cards can override it.</p></div>
+        ${seasonFields}
+        <p class="hint">Choose two aligned images of the same size for automatic switching with Seasonal snow. Leave either field empty to disable switching for this map.</p>
         ${unplaced.length ? `<p><b>Not yet on the map (${unplaced.length}):</b> ${unplaced.map((u) => esc(u.name)).join(", ")}. Place them from the Local places panel.</p>` : ""}`,
       buttons: [
-        { action: "save", label: "Save", icon: "fa-solid fa-check", default: true, callback: (e, b) => ({ save: true, markerScale: Number(b.form.elements.markerScale.value) || 1, iconPack:iconPackOverride(b.form.elements.iconPack.value), applyScale: !!b.form.elements.applyScale?.checked }) },
+        { action: "save", label: "Save", icon: "fa-solid fa-check", default: true, callback: (_event, button) => {
+          const fields = button.form.elements;
+          return {
+            markerScale: Number(fields.markerScale.value) || 1,
+            iconPack: iconPackOverride(fields.iconPack.value),
+            applyScale: !!fields.applyScale?.checked,
+            seasons: { summer: fields.summer.value.trim(), winter: fields.winter.value.trim() }
+          };
+        } },
         { action: "unlink", label: "Unlink", icon: "fa-solid fa-link-slash", callback: () => ({ unlink: true }) }
       ],
-      rejectClose: false
+      rejectClose: false,
+      render: (_event, dialog) => {
+        for (const button of dialog.element.querySelectorAll("button[data-season]")) {
+          const input = button.form.elements[button.dataset.season];
+          button.onclick = () => new foundry.applications.apps.FilePicker.implementation({
+            type: "image",
+            current: input.value,
+            callback: path => { if (path) input.value = path; }
+          }).render(true);
+        }
+      }
     }).catch(() => null);
     if (!result) return;
     if (result.unlink) {
@@ -609,7 +637,21 @@ export class LocalMaps {
       if (map.placeId && place?.scene === scene.id) await this.savePlaceEdit(map.world, map.placeId, { scene: null });
       return;
     }
-    await scene.setFlag(MODULE_ID, "localMap", { ...localMapOf(scene), markerScale: result.markerScale, iconPack: iconPackOverride(result.iconPack) });
+    const seasonsChanged = ["summer", "winter"].some(season => result.seasons[season] !== (map.seasons?.[season] ?? ""));
+    await scene.setFlag(MODULE_ID, "localMap", {
+      ...localMapOf(scene),
+      markerScale: result.markerScale,
+      iconPack: result.iconPack,
+      ...(seasonsChanged ? { seasons: result.seasons } : {})
+    });
+    if (seasonsChanged) {
+      const src = await this.seasonSource(scene);
+      if (src) await this.applySeasonBackground(scene, src);
+      else if ((!result.seasons.summer || !result.seasons.winter) && map.seasons?.summer &&
+          map.seasons.winter && backgroundOf(scene) === map.seasons.winter) {
+        await setBackground(scene, result.seasons.summer || map.seasons.summer);
+      }
+    }
     if (result.applyScale && check.suggest) await scene.update({ "grid.distance": check.suggest.distance, "grid.units": check.suggest.units });
     this.refreshMarkers(scene,true);
   }
@@ -767,6 +809,12 @@ export class LocalMaps {
     return winter ? seasons.winter : seasons.summer;
   }
 
+  async applySeasonBackground(scene, src) {
+    if (backgroundOf(scene) !== src && !seasonalMapAsset(mapAsset(scene), src)) {
+      await setBackground(scene, src);
+    }
+  }
+
   /**
    * A local map with a summer and a winter picture (its localMap flag's seasons: { summer, winter })
    * shows the winter one while its place is under the realm map's snow, or while it is snowing
@@ -780,8 +828,7 @@ export class LocalMaps {
     try {
       for (const scene of game.scenes ?? []) {
         const src = await this.seasonSource(scene);
-        if (!src || mapAsset(scene)) continue;
-        if (backgroundOf(scene) !== src) await setBackground(scene, src);
+        if (src) await this.applySeasonBackground(scene, src);
       }
     } catch (err) { console.warn("kg-realms | seasonal local maps:", err); }
     this.seasonsBusy = false;

@@ -1,5 +1,10 @@
 # KG Realms changelog
 
+## 0.99.35: Seasonal images in Local map settings
+
+- Choose summer and winter images from Local map settings. With Seasonal snow enabled, KG Realms switches to the winter image when snow covers the place on the realm map or Calendaria reports snow on the scene.
+- Saving applies the current image. Clear either field to disable switching for that local map.
+
 ## 0.99.34: KG Transit stations are places to travel to
 
 - With KG Transit 4.10, its stations show among the places in settlement travel: in Nearby and the search, with their lines, and clickable on the map when choosing where to go. Send the party to one and, when it arrives, KG Transit's Board window opens with that party chosen. If it cannot open there (another GM runs KG Transit, or you are viewing another scene), a notice says where the party is.
