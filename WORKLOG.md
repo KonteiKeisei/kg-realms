@@ -6,8 +6,8 @@ Read this before you edit. Add an entry before you start, and update it when you
 ## 2026-12-18 10:30 | Claude | done
 Task: Local place pins cannot be dragged in the Places editor on v14: marker and control icon drift ~100 units from the note's position (icon.x -100.85 with pivot 32), so the editor's hit test at note.x/y misses. Anchor the icon centre to the note origin. Release 0.99.36.
 Files: scripts/local-maps.mjs (iconAtScale), tests/local-marker-pivot.test.mjs, module.json, CHANGELOG.md, dist/
-Result: iconAtScale centres on the note origin (0,0) instead of reading the centre back from the icon. Built dist/kg-realms v0.99.36.zip and patch (since v0.99.32). npm test: 1122 pass, 2 skipped. Committed on main, not pushed.
-Left: Push and GitHub release await approval. Not yet verified live (diagnosis confirmed by console on Foundry 14.371). debug.log and work/ untracked, not mine.
+Result: iconAtScale centres on the note origin (0,0) instead of reading the centre back from the icon. Built dist/kg-realms v0.99.36.zip and patch (since v0.99.32). npm test: 1122 pass, 2 skipped. Commit 696e634 pushed to main; GitHub release v0.99.36 (latest) with 4 assets, latest manifest reads 0.99.36.
+Left: Not yet verified live (diagnosis confirmed by console on Foundry 14.371). debug.log and work/ untracked, not mine.
 
 ## 2026-12-18 00:44 | Codex | done
 Task: Publish KG Realms 0.99.35 with seasonal local map image pickers.
