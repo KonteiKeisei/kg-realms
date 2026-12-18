@@ -1,5 +1,9 @@
 # KG Realms changelog
 
+## 0.99.36: local map pins can be dragged again
+
+- On Foundry v14, a local map's place markers could sit well off their real position (about a marker and a half up and to the left). The Places editor looked for them where they really were, so pressing a marker did nothing and it could not be dragged. Markers are now always drawn on their place's position, on v13 and v14.
+
 ## 0.99.35: Seasonal images in Local map settings
 
 - Choose summer and winter images from Local map settings. With Seasonal snow enabled, KG Realms switches to the winter image when snow covers the place on the realm map or Calendaria reports snow on the scene.

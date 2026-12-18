@@ -34,14 +34,15 @@ export const localOf = (note) => {
 };
 
 /**
- * A note's control icon resized to scale k about its centre: { cx, cy } the centre, { x, y } its new
- * position. v13 places the icon by its top left corner; v14 centres it with a pivot of half its size,
- * so its position is already the centre. The pivot covers both.
+ * A note's control icon resized to scale k, centred on the note: { cx, cy } the centre (always the
+ * note's own origin, its stored position), { x, y } the icon's new position. v13 places the icon by
+ * its top left corner; v14 centres it with a pivot of half its size. The pivot covers both. The
+ * centre is never read back from the icon: on v14 the icon could drift off the note (0.99.36), and the
+ * marker with it, away from where the Places editor picks it up.
  */
 export function iconAtScale(icon, size, k) {
   const ox = size / 2 - (icon.pivot?.x ?? 0), oy = size / 2 - (icon.pivot?.y ?? 0);
-  const cx = icon.x + ox * icon.scale.x, cy = icon.y + oy * icon.scale.y;
-  return { cx, cy, x: cx - ox * k, y: cy - oy * k };
+  return { cx: 0, cy: 0, x: 0 - ox * k, y: 0 - oy * k };
 }
 
 /** Keep native note tools away from KG places, without changing normal journal notes. */

@@ -3,6 +3,24 @@
 Shared between Claude Code and Codex. Newest entry at the top.
 Read this before you edit. Add an entry before you start, and update it when you finish.
 
+## 2026-12-18 10:30 | Claude | done
+Task: Local place pins cannot be dragged in the Places editor on v14: marker and control icon drift ~100 units from the note's position (icon.x -100.85 with pivot 32), so the editor's hit test at note.x/y misses. Anchor the icon centre to the note origin. Release 0.99.36.
+Files: scripts/local-maps.mjs (iconAtScale), tests/local-marker-pivot.test.mjs, module.json, CHANGELOG.md, dist/
+Result: iconAtScale centres on the note origin (0,0) instead of reading the centre back from the icon. Built dist/kg-realms v0.99.36.zip and patch (since v0.99.32). npm test: 1122 pass, 2 skipped. Committed on main, not pushed.
+Left: Push and GitHub release await approval. Not yet verified live (diagnosis confirmed by console on Foundry 14.371). debug.log and work/ untracked, not mine.
+
+## 2026-12-18 00:44 | Codex | done
+Task: Publish KG Realms 0.99.35 with seasonal local map image pickers.
+Files: module.json, CHANGELOG.md, dist/, WORKLOG.md, seasonal picker code and test.
+Result: Built full and patch ZIPs for 0.99.35. npm test: 1120 passed, 2 skipped. Pushed 3dd6c2f and published v0.99.35. Verified four GitHub assets and the latest updater manifest.
+Left: Live Foundry verification. Existing untracked debug.log and work/ left alone.
+
+## 2026-12-18 00:41 | Codex | done
+Task: Add summer and winter image pickers to Local map settings.
+Files: scripts/local-maps.mjs, scripts/local-map-renderer.mjs, tests/local-season-navigation.test.mjs, WORKLOG.md
+Result: Added pickers and immediate season refresh. npm test passed (1120 passed, 2 skipped). No version built or commit made.
+Left: Live Foundry verification. Existing untracked debug.log and work/ left alone.
+
 ## 2026-12-17 15:30 | Claude | done
 Task: Release 0.99.33 and 0.99.34 (with kg-transit 4.10.0).
 Files: WORKLOG.md
