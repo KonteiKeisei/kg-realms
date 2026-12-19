@@ -9,6 +9,7 @@ import { worldUrl, defaultWorldId, allWorlds } from "./worlds.mjs";
 import { asHtml, asSecret, excerptHtml } from "./place-card.mjs";
 import { LocalEditor } from "./ui-local.mjs";
 import { isPrimaryGM } from "./authority.mjs";
+import { openPinShop } from "./peddler.mjs";
 import { onlyJourneyProgress } from "./journey-state.mjs";
 import {sceneContextEntry} from './foundry-compat.mjs';
 import { settlementAmbience } from "./scene-ambience.mjs";
@@ -209,6 +210,8 @@ export class LocalMaps {
     Note.prototype._onClickLeft2 = function (event) {
       const rec = localOf(this);
       if (!rec) return dbl.call(this, event);
+      // A shop's pin (its linked actor is a Peddler shop): the GM goes into the shop instead.
+      if (openPinShop(rec.actor, event)) { self.hideMarkerCard(); return; }
       return self.open(this);
     };
     Hooks.on("drawNote", (note) => this.#style(note));

@@ -2,6 +2,7 @@ import {RealmDialog} from "./ui-theme.mjs";
 import {registerPartyAppearance} from './party-appearance.mjs';
 import { installMonksPartyBar, isKgParty, addPartyRule } from "./monks-bar.mjs";
 import { installMonksMembers } from "./monks-members.mjs";
+import { receivePeddler } from "./peddler.mjs";
 import { installFlashParties } from "./flash-parties.mjs";
 import {registerWindowAppearance} from './ui-theme.mjs';
 import {registerIntegrationSetup,promptIntegrations} from './integration-setup.mjs';
@@ -1731,6 +1732,8 @@ Hooks.once("ready", () => game.socket.on(`module.${MODULE_ID}`, (m, userId) => {
   }
   // A skill challenge: a player's roll or spell request, for the primary GM.
   if (challenges.receive(m, userId)) return;
+  // A Peddler shop the GM opened from a pin, for the players on its scene.
+  if (receivePeddler(m, userId)) return;
   if (m?.type === "request-sync") {
     const from = userId ?? m.user;
     if (isPrimaryGM() && typeof from === "string" && typeof m.scene === "string") answerSync(`${from}:${m.scene}`, from, m.scene);

@@ -3,6 +3,14 @@
 Shared between Claude Code and Codex. Newest entry at the top.
 Read this before you edit. Add an entry before you start, and update it when you finish.
 
+## 2026-12-19 | Claude | done
+Task: Peddler integration: GM double-click on a pin whose linked actor is a Peddler shop opens the shop via the Peddler API.
+Files: scripts/peddler.mjs (new), scripts/ui-card.mjs, scripts/local-maps.mjs, scripts/main.mjs (socket), tests/peddler.test.mjs (new), CHANGELOG.md (Unreleased section)
+Result: GM double-click on a shop pin sends socket peddler-open to every active player owning a token (or a party token member) on the scene; each player's client calls api.openShop({shopUuid}). GM gets api.openShopSettings. No range (Peddler has none). Hooked into realm pin double-click (ui-card) and local Note _onClickLeft2. Shift skips it. npm test: 1129 pass, 2 skipped. No version bump, no build, not committed.
+Live test (Foundry 14.371, kg-scratch, Peddler 1.1.2 now installed locally): GM double-click on a Waterdeep local pin linked to a test shop opened the shop vignette for Test Player (present only through a party token) and Peddler Shop Settings for the GM; Shift+double-click and a player's double-click sent nothing; no errors. Test data and kg-scratch module config restored; installed kg-realms put back to 0.99.36.
+Release: 0.99.37 (module.json, CHANGELOG). npm test 1129 pass, 2 skipped. Built dist/kg-realms v0.99.37.zip and patch (15 files since v0.99.32).
+Left: Realm map pin path not tested live (kg-scratch has no realm map). debug.log and work/ untracked, not mine.
+
 ## 2026-12-18 10:30 | Claude | done
 Task: Local place pins cannot be dragged in the Places editor on v14: marker and control icon drift ~100 units from the note's position (icon.x -100.85 with pivot 32), so the editor's hit test at note.x/y misses. Anchor the icon centre to the note origin. Release 0.99.36.
 Files: scripts/local-maps.mjs (iconAtScale), tests/local-marker-pivot.test.mjs, module.json, CHANGELOG.md, dist/

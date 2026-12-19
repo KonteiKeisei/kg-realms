@@ -1,5 +1,10 @@
 # KG Realms changelog
 
+## 0.99.37: Peddler shops on pins
+
+- Peddler integration. When a pin's linked actor is a Peddler shop, the GM's double-click on that pin (realm map or local map) opens the shop for every player on that scene, each on their own screen. A player counts when they own a token on the scene, or a member of a party token there. The GM gets Peddler's Shop Settings window, whose Queue and History tabs show who is shopping and what they trade.
+- Shift+double-click still opens the place card. Players' own double-clicks, actors that are not shops, and worlds without Peddler see no change.
+
 ## 0.99.36: local map pins can be dragged again
 
 - On Foundry v14, a local map's place markers could sit well off their real position (about a marker and a half up and to the left). The Places editor looked for them where they really were, so pressing a marker did nothing and it could not be dragged. Markers are now always drawn on their place's position, on v13 and v14.

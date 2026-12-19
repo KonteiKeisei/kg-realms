@@ -7,6 +7,7 @@ import { sourceMiles } from './source-map.mjs';
 import { excerptHtml } from "./place-card.mjs";
 import { tradeSection, fitTradeRows } from "./ui-trade.mjs";
 import {privateEncounterId} from './encounter-map.mjs';
+import { openPinShop } from "./peddler.mjs";
 
 const CLICK_PX = 6;
 const CLICK_MS = 500;
@@ -305,7 +306,12 @@ export class PlaceCard {
     if (!id) { this.lastClick = null; return; }
     // A second click on the same place, soon after the first: its card.
     const last = this.lastClick, now = Date.now();
-    if (last?.id === id && now - last.t < DOUBLE_MS) { this.lastClick = null; return this.open(id); }
+    if (last?.id === id && now - last.t < DOUBLE_MS) {
+      this.lastClick = null;
+      // A shop's pin (its linked actor is a Peddler shop): the GM goes into the shop instead.
+      if (openPinShop(this.getPlace(id)?.actor, event)) { this.hide(); return; }
+      return this.open(id);
+    }
     this.lastClick = { id, t: now };
   }
 
