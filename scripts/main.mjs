@@ -2,7 +2,7 @@ import {RealmDialog} from "./ui-theme.mjs";
 import {registerPartyAppearance} from './party-appearance.mjs';
 import { installMonksPartyBar, isKgParty, addPartyRule } from "./monks-bar.mjs";
 import { installMonksMembers } from "./monks-members.mjs";
-import { receivePeddler } from "./peddler.mjs";
+import { listenForShops, receivePeddler } from "./peddler.mjs";
 import { installFlashParties } from "./flash-parties.mjs";
 import {registerWindowAppearance} from './ui-theme.mjs';
 import {registerIntegrationSetup,promptIntegrations} from './integration-setup.mjs';
@@ -1724,6 +1724,7 @@ const answerSync = requestCoalescer((userId, sceneId) => {
   const user = game.users.get(userId), scene = game.scenes.get(sceneId);
   if (isPrimaryGM() && user?.active && scene && regionOf(scene)) syncJourney(scene, { force: true });
 });
+Hooks.once("ready", listenForShops);
 Hooks.once("ready", () => game.socket.on(`module.${MODULE_ID}`, (m, userId) => {
   // The harvest under way: the GM sends it, each player rolls theirs and sends the total back.
   if (typeof m?.type === "string" && m.type.startsWith("harvest-")) {

@@ -7,7 +7,7 @@ import { sourceMiles } from './source-map.mjs';
 import { excerptHtml } from "./place-card.mjs";
 import { tradeSection, fitTradeRows } from "./ui-trade.mjs";
 import {privateEncounterId} from './encounter-map.mjs';
-import { openPinShop } from "./peddler.mjs";
+import { openPinShop, pinShopMenu, shopActor } from "./peddler.mjs";
 
 const CLICK_PX = 6;
 const CLICK_MS = 500;
@@ -279,7 +279,8 @@ export class PlaceCard {
   }
 
   #foot(p) {
-    const open = `<span><i class="fa-solid fa-id-card"></i> Double-click for the card</span>`;
+    const open = shopActor(p.actor) ? `<span><i class="fa-solid fa-shop"></i> Double-click opens the shop, right-click for more</span>`
+      : `<span><i class="fa-solid fa-id-card"></i> Double-click for the card</span>`;
     if (!game.user.isGM) return `<div class="foot">${open}</div>`;
     const sceneId = p.scene || p.regionalMapScene;
     const scene = sceneId ? game.scenes.get(sceneId) : null;
@@ -292,23 +293,30 @@ export class PlaceCard {
   }
 
   #down(event) {
-    if (event.button !== 0) return;
-    this.click = { x: event.global.x, y: event.global.y, t: Date.now() };
+    // The right button is only for a shop's menu (a drag with it pans the map).
+    if (event.button !== 0 && event.button !== 2) return;
+    this.click = { x: event.global.x, y: event.global.y, t: Date.now(), button: event.button };
   }
 
   #up(event) {
     const c = this.click;
     this.click = null;
-    if (!c || !this.layer || this.isBlocked?.() || !this.#onMap(this.#topAt(event))) return;
+    if (!c || c.button !== event.button || !this.layer || this.isBlocked?.() || !this.#onMap(this.#topAt(event))) return;
     if (Math.hypot(event.global.x - c.x, event.global.y - c.y) > CLICK_PX || Date.now() - c.t > CLICK_MS) return;
     const at = event.getLocalPosition(canvas.stage);
     const id = this.layer.placeAt(at);
     if (!id) { this.lastClick = null; return; }
+    if (event.button === 2) {
+      this.lastClick = null;
+      const rect = canvas.app.view.getBoundingClientRect();
+      if (pinShopMenu(this.getPlace(id)?.actor, { x: rect.left + event.global.x, y: rect.top + event.global.y })) this.hide();
+      return;
+    }
     // A second click on the same place, soon after the first: its card.
     const last = this.lastClick, now = Date.now();
     if (last?.id === id && now - last.t < DOUBLE_MS) {
       this.lastClick = null;
-      // A shop's pin (its linked actor is a Peddler shop): the GM goes into the shop instead.
+      // A shop's pin (its linked actor is a Peddler shop): the GM opens the shop instead.
       if (openPinShop(this.getPlace(id)?.actor, event)) { this.hide(); return; }
       return this.open(id);
     }

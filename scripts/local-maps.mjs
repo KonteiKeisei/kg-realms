@@ -9,7 +9,8 @@ import { worldUrl, defaultWorldId, allWorlds } from "./worlds.mjs";
 import { asHtml, asSecret, excerptHtml } from "./place-card.mjs";
 import { LocalEditor } from "./ui-local.mjs";
 import { isPrimaryGM } from "./authority.mjs";
-import { openPinShop } from "./peddler.mjs";
+import { openPinShop, pinShopMenu, shopActor } from "./peddler.mjs";
+import { onCanvas, RightClick } from "./canvas-input.mjs";
 import { onlyJourneyProgress } from "./journey-state.mjs";
 import {sceneContextEntry} from './foundry-compat.mjs';
 import { settlementAmbience } from "./scene-ambience.mjs";
@@ -210,10 +211,20 @@ export class LocalMaps {
     Note.prototype._onClickLeft2 = function (event) {
       const rec = localOf(this);
       if (!rec) return dbl.call(this, event);
-      // A shop's pin (its linked actor is a Peddler shop): the GM goes into the shop instead.
+      // A shop's pin (its linked actor is a Peddler shop): the GM opens the shop instead.
       if (openPinShop(rec.actor, event)) { self.hideMarkerCard(); return; }
       return self.open(this);
     };
+    // Right-click (not a right-drag, which pans): the shop's menu, for the GM.
+    const right = new RightClick();
+    onCanvas({
+      pointerdown: (event) => {
+        if (event.button !== 2 || !game.user.isGM || this.editor.active) return;
+        const note = canvas.notes?.placeables.find((n) => n.hover), actor = localOf(note)?.actor;
+        if (shopActor(actor)) right.down(event, () => { if (pinShopMenu(actor, { x: event.clientX, y: event.clientY })) this.hideMarkerCard(); });
+      },
+      pointerup: (event) => right.up(event)
+    });
     Hooks.on("drawNote", (note) => this.#style(note));
     Hooks.on("canvasPan", () => this.fitAllToZoom());
     Hooks.on("refreshNote", (note) => this.#style(note));
@@ -351,7 +362,8 @@ export class LocalMaps {
     const map = localMapOf(note.document.parent);
     const target = rec.scene && gm ? game.scenes.get(rec.scene) : null;
     const foot = [
-      `<span><i class="fa-solid fa-id-card"></i> Double-click for the card</span>`,
+      shopActor(rec.actor) ? `<span><i class="fa-solid fa-shop"></i> Double-click opens the shop, right-click for more</span>`
+        : `<span><i class="fa-solid fa-id-card"></i> Double-click for the card</span>`,
       target ? `<span><i class="fa-solid fa-film"></i> ${esc(target.name)}</span>` : ""
     ].filter(Boolean).join("");
     const el = document.createElement("div");

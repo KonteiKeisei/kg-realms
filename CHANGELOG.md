@@ -1,5 +1,13 @@
 # KG Realms changelog
 
+## 0.99.38: right-click a shop pin
+
+- Right-click a pin whose linked actor is a Peddler shop for a menu, as in KG Cities: open the shop for the selected players or for everyone, view it yourself as any player's character, or open its Shop Settings and actor sheet. GM only.
+- Changed: who a double-click opens the shop for. With characters or a party token selected, only their players get it. With none selected, every connected player gets it, wherever their tokens are. (0.99.37 opened it for the players with a token on the scene.)
+- Each player shops as the selected character, or as their own. A player with no assigned character shops as one they own.
+- Peddler's Shop Queue, on by default, lets one player in at a time. The GM is told when it holds players back; turn it off in the shop's settings to let everyone in at once.
+- With no player connected to shop, the GM sees the shop as the selected character or a player's.
+
 ## 0.99.37: Peddler shops on pins
 
 - Peddler integration. When a pin's linked actor is a Peddler shop, the GM's double-click on that pin (realm map or local map) opens the shop for every player on that scene, each on their own screen. A player counts when they own a token on the scene, or a member of a party token there. The GM gets Peddler's Shop Settings window, whose Queue and History tabs show who is shopping and what they trade.
