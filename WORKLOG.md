@@ -3,6 +3,18 @@
 Shared between Claude Code and Codex. Newest entry at the top.
 Read this before you edit. Add an entry before you start, and update it when you finish.
 
+## 2026-12-21 23:53 | Claude | done
+Task: Release KG Realms 0.99.38 (right-click shop menu).
+Files: module.json, CHANGELOG.md, dist
+Result: Released v0.99.38, commit 97c2672. npm test 1133 pass, 2 skipped. Published manifest and zip downloaded and checked.
+Left: None.
+
+## 2026-12-21 23:01 | Claude | done
+Task: Right-click shop menu on pins (as KG Cities); shop opens for selected players, else all connected. KG Peddler Storefront on all themes (in Documents/Codex/2026-12-21/gi).
+Files: scripts/peddler.mjs, scripts/ui-card.mjs, scripts/local-maps.mjs, scripts/main.mjs, styles/realms.css, tests/peddler.test.mjs, CHANGELOG.md
+Result: Menu on realm and local map pins, view as any player character, new who-shops rule, queue notice. npm test 1133 pass, 2 skipped. Live in kg-scratch (v14) with real mouse and two players: all pass. No version bump, no commit.
+Left: Release when asked. Not run on Foundry v13 (Peddler needs v14). Test world and installed modules restored.
+
 ## 2026-12-19 | Claude | done
 Task: Peddler integration: GM double-click on a pin whose linked actor is a Peddler shop opens the shop via the Peddler API.
 Files: scripts/peddler.mjs (new), scripts/ui-card.mjs, scripts/local-maps.mjs, scripts/main.mjs (socket), tests/peddler.test.mjs (new), CHANGELOG.md (Unreleased section)
